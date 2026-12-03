@@ -114,6 +114,109 @@ const AI_PROVIDERS: { id: AiProvider; label: string }[] = [
   { id: 'claude', label: 'Claude' },
 ];
 const PORTFOLIO_COLORS = ['#3b82f6', '#10b981', '#f43f5e', '#f59e0b', '#8b5cf6', '#06b6d4', '#ec4899', '#14b8a6', '#6366f1'];
+const ETF_DONUT_COLORS = ['#e8b86d', '#f59e0b', '#d97706', '#fbbf24', '#a16207', '#fcd34d'];
+const COIN_DONUT_COLORS = ['#3ecfbf', '#3b82f6', '#10b981', '#8b5cf6', '#06b6d4', '#14b8a6'];
+// exchangeInfo가 오기 전 임시. 로드되면 underlyingType !== COIN 이 우선이다.
+const ETF_FALLBACK_BASES = new Set(['DRAM', 'KORU', 'PAXG', 'XAUT', 'ARTY', 'XBI', 'XLE', 'XAU', 'TMF']);
+// PAXG·XAUT는 underlyingType이 COIN이지만 금 토큰이라 코인 하락률에서 뺀다.
+const GOLD_TOKEN_BASES = new Set(['PAXG', 'XAUT']);
+
+const positionBase = (symbol: string) => symbol.replace(/(USDT|USDC|BUSD)$/i, '').toUpperCase();
+
+const tradfiSymbolSet = (exchangeInfo: any): Set<string> => {
+  const set = new Set<string>();
+  const rows = exchangeInfo?.symbols;
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      const symbol = String(row?.symbol || '').toUpperCase();
+      const kind = String(row?.underlyingType || '');
+      if (symbol && kind && kind !== 'COIN') set.add(symbol);
+    }
+  }
+  return set;
+};
+
+const isEtfLikePosition = (symbol: string, tradfi: Set<string>) => {
+  const sym = String(symbol || '').toUpperCase();
+  if (!sym) return false;
+  if (tradfi.has(sym)) return true;
+  const base = positionBase(sym);
+  if (GOLD_TOKEN_BASES.has(base)) return true;
+  if (tradfi.size === 0 && ETF_FALLBACK_BASES.has(base)) return true;
+  return false;
+};
+
+const donutSlices = (
+  items: Array<{ name: string; value: number }>,
+  colors: string[],
+) => {
+  const sorted = items.filter((item) => item.value > 0).sort((a, b) => b.value - a.value);
+  const top = sorted.slice(0, 5);
+  const rest = sorted.slice(5);
+  const rows = top.map((item, index) => ({
+    name: item.name,
+    value: item.value,
+    color: colors[index % colors.length],
+  }));
+  if (rest.length > 0) {
+    rows.push({
+      name: '기타',
+      value: rest.reduce((sum, item) => sum + item.value, 0),
+      color: '#4b5563',
+    });
+  }
+  return rows;
+};
+
+function PositionAmountDonut({
+  title,
+  rows,
+}: {
+  title: string;
+  rows: Array<{ name: string; value: number; color: string }>;
+}) {
+  const total = rows.reduce((sum, row) => sum + row.value, 0);
+  return (
+    <div className="min-w-0 flex-1">
+      <div className="text-[9px] text-ink-400 text-center leading-none mb-0.5">{title}</div>
+      {total <= 0 ? (
+        <div className="h-[52px] flex items-center justify-center text-[9px] text-ink-500">없음</div>
+      ) : (
+        <div className="h-[52px]">
+          <ResponsiveContainer width="100%" height="100%">
+            <RePieChart>
+              <Pie
+                data={rows}
+                dataKey="value"
+                nameKey="name"
+                innerRadius={14}
+                outerRadius={24}
+                paddingAngle={1}
+                stroke="rgba(0,0,0,0)"
+                isAnimationActive={false}
+              >
+                {rows.map((row) => (
+                  <Cell key={row.name} fill={row.color} />
+                ))}
+              </Pie>
+              <Tooltip
+                contentStyle={{ backgroundColor: '#11151c', border: '1px solid rgba(255,255,255,0.08)', borderRadius: '8px', fontSize: '11px' }}
+                formatter={(value: number | string, name: string) => {
+                  const n = Number(value);
+                  if (!Number.isFinite(n)) return ['—', name];
+                  return [`$${Math.round(n).toLocaleString()}`, name];
+                }}
+              />
+            </RePieChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+      <div className="text-[9px] text-center font-mono text-ink-300 leading-none">
+        ${Math.round(total).toLocaleString()}
+      </div>
+    </div>
+  );
+}
 const ENABLE_USER_TRADES_SYNC = (import.meta as any).env?.VITE_ENABLE_USER_TRADES_SYNC === 'true';
 
 type LiveTickerUpdate = Partial<AssetStats> & Pick<AssetStats, 'price'>;
@@ -1063,6 +1166,19 @@ export default function App() {
     return sections;
   }, [allWalletsDetails, walletCollateralRows, walletCollateralUsdtSum, accountBalance]);
 
+  const tradfiSymbols = useMemo(() => tradfiSymbolSet(exchangeInfo), [exchangeInfo]);
+
+  const scenarioExcludedEtf = useMemo(() => {
+    const names: string[] = [];
+    positions.forEach((pos) => {
+      const amt = parseFloat(pos.positionAmt);
+      if (!Number.isFinite(amt) || Math.abs(amt) < 1e-12) return;
+      if (!isEtfLikePosition(pos.symbol, tradfiSymbols)) return;
+      names.push(positionBase(pos.symbol));
+    });
+    return Array.from(new Set(names));
+  }, [positions, tradfiSymbols]);
+
   const scenarioResults = useMemo(() => {
     if (!accountInfo || !accountInfo.assets) return [];
 
@@ -1086,7 +1202,9 @@ export default function App() {
         const currentNotional = Math.abs(amt * markPrice);
         const maintMarginRate = currentNotional > 0 ? currentMaintMargin / currentNotional : 0.004;
 
-        const newMarkPrice = markPrice * (1 + change);
+        // ETF·주식·원자재·금토큰은 코인 하락률을 적용하지 않고 현재 마크를 유지한다.
+        const shocked = isEtfLikePosition(pos.symbol, tradfiSymbols) ? 0 : change;
+        const newMarkPrice = markPrice * (1 + shocked);
         const newUPNL = amt * (newMarkPrice - entryPrice);
         const newNotional = Math.abs(amt * newMarkPrice);
         const newMaintMargin = newNotional * (maintMarginRate || 0.004);
@@ -1136,7 +1254,7 @@ export default function App() {
         liquidated,
       };
     });
-  }, [accountInfo, positions, scenarioCollateral]);
+  }, [accountInfo, positions, scenarioCollateral, tradfiSymbols]);
 
   // Estimate Liquidation Price for Active Symbol
   const liquidationPriceEstimate = useMemo(() => {
@@ -1294,6 +1412,24 @@ export default function App() {
       };
     }).filter(d => d.exposure > 0);
   }, [historicalPrices, positions]);
+
+  const positionBookDonuts = useMemo(() => {
+    const etf: Array<{ name: string; value: number }> = [];
+    const coin: Array<{ name: string; value: number }> = [];
+    positions.forEach((pos) => {
+      const amount = Math.abs(parseFloat(pos.positionAmt));
+      const mark = parseFloat(pos.markPrice);
+      const value = amount * mark;
+      if (!Number.isFinite(value) || value < 1) return;
+      const row = { name: positionBase(pos.symbol), value };
+      if (isEtfLikePosition(pos.symbol, tradfiSymbols)) etf.push(row);
+      else coin.push(row);
+    });
+    return {
+      etf: donutSlices(etf, ETF_DONUT_COLORS),
+      coin: donutSlices(coin, COIN_DONUT_COLORS),
+    };
+  }, [positions, tradfiSymbols]);
 
   // 1. WebSocket Management
   useEffect(() => {
@@ -3833,6 +3969,8 @@ export default function App() {
 
             <div className="mt-5 pt-5 border-t border-white/[0.06]">
               <div className="metric-label mb-2">7D exposure / est. uPNL</div>
+              <div className="flex items-stretch gap-2">
+              <div className="min-w-0 basis-0" style={{ flex: 3 }}>
               <ResponsiveContainer width="100%" height={140}>
                 <LineChart data={estimated7DPNL}>
                   <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
@@ -3860,6 +3998,12 @@ export default function App() {
                   <Line yAxisId="right" type="monotone" dataKey="pnl" stroke="#e8b86d" strokeWidth={2} dot={false} name="Est. uPNL" />
                 </LineChart>
               </ResponsiveContainer>
+              </div>
+              <div className="min-w-[88px] basis-0 flex flex-col justify-center gap-1" style={{ flex: 1 }}>
+                <PositionAmountDonut title="ETF" rows={positionBookDonuts.etf} />
+                <PositionAmountDonut title="코인" rows={positionBookDonuts.coin} />
+              </div>
+              </div>
             </div>
           </section>
 
@@ -4324,7 +4468,11 @@ export default function App() {
               </table>
             </div>
             <ul className="mt-3 text-[10px] text-ink-400 space-y-1 leading-relaxed">
-              <li>Δ% 시 포지션 마크·uPnL·유지증거금 + 비스테이블 담보(Jupiter 포함)를 같이 반영</li>
+              <li>
+                Δ%는 코인 포지션의 마크·uPnL·유지증거금에만 적용. ETF·주식·원자재와 금토큰(DRAM·PAXG·KORU 등)은 현재 마크를 유지
+                {scenarioExcludedEtf.length > 0 ? ` · 이번 제외: ${scenarioExcludedEtf.join(', ')}` : ''}
+              </li>
+              <li>비스테이블 담보(Jupiter 포함)는 기존처럼 Δ%를 반영</li>
               <li>순자산: (USD-M + Spot·Funding·Earn + Jupiter API 순자산) + 선물 uPnL. 별도 JLP 포지션은 제외</li>
               <li>Cushion: (순자산 − 유지증거금) ÷ |순노출| · 청산 시 0%</li>
               <li>청산(포트폴리오 관점): 순자산 ≤ 유지증거금 또는 M.Ratio ≥ 100%</li>
