@@ -114,8 +114,8 @@ const AI_PROVIDERS: { id: AiProvider; label: string }[] = [
   { id: 'claude', label: 'Claude' },
 ];
 const PORTFOLIO_COLORS = ['#3b82f6', '#10b981', '#f43f5e', '#f59e0b', '#8b5cf6', '#06b6d4', '#ec4899', '#14b8a6', '#6366f1'];
-const ETF_DONUT_COLORS = ['#e8b86d', '#f59e0b', '#d97706', '#fbbf24', '#a16207', '#fcd34d'];
-const COIN_DONUT_COLORS = ['#3ecfbf', '#3b82f6', '#10b981', '#8b5cf6', '#06b6d4', '#14b8a6'];
+const ETF_SLICE_COLOR = '#e8b86d';
+const COIN_SLICE_COLOR = '#3ecfbf';
 // exchangeInfo가 오기 전 임시. 로드되면 underlyingType !== COIN 이 우선이다.
 const ETF_FALLBACK_BASES = new Set(['DRAM', 'KORU', 'PAXG', 'XAUT', 'ARTY', 'XBI', 'XLE', 'XAU', 'TMF']);
 // PAXG·XAUT는 underlyingType이 COIN이지만 금 토큰이라 코인 하락률에서 뺀다.
@@ -146,51 +146,33 @@ const isEtfLikePosition = (symbol: string, tradfi: Set<string>) => {
   return false;
 };
 
-const donutSlices = (
-  items: Array<{ name: string; value: number }>,
-  colors: string[],
-) => {
-  const sorted = items.filter((item) => item.value > 0).sort((a, b) => b.value - a.value);
-  const top = sorted.slice(0, 5);
-  const rest = sorted.slice(5);
-  const rows = top.map((item, index) => ({
-    name: item.name,
-    value: item.value,
-    color: colors[index % colors.length],
-  }));
-  if (rest.length > 0) {
-    rows.push({
-      name: '기타',
-      value: rest.reduce((sum, item) => sum + item.value, 0),
-      color: '#4b5563',
-    });
-  }
-  return rows;
-};
-
-function PositionAmountDonut({
-  title,
-  rows,
+function PositionMixDonut({
+  etf,
+  coin,
 }: {
-  title: string;
-  rows: Array<{ name: string; value: number; color: string }>;
+  etf: number;
+  coin: number;
 }) {
-  const total = rows.reduce((sum, row) => sum + row.value, 0);
+  const total = etf + coin;
+  const rows = [
+    { name: 'ETF', value: etf, color: ETF_SLICE_COLOR },
+    { name: '코인', value: coin, color: COIN_SLICE_COLOR },
+  ].filter((row) => row.value > 0);
+  const pct = (value: number) => (total > 0 ? Math.round((value / total) * 100) : 0);
   return (
-    <div className="min-w-0 flex-1">
-      <div className="text-[9px] text-ink-400 text-center leading-none mb-0.5">{title}</div>
+    <div className="min-w-0 h-full flex flex-col justify-center">
       {total <= 0 ? (
-        <div className="h-[52px] flex items-center justify-center text-[9px] text-ink-500">없음</div>
+        <div className="h-[92px] flex items-center justify-center text-[9px] text-ink-500">없음</div>
       ) : (
-        <div className="h-[52px]">
+        <div className="h-[92px]">
           <ResponsiveContainer width="100%" height="100%">
             <RePieChart>
               <Pie
                 data={rows}
                 dataKey="value"
                 nameKey="name"
-                innerRadius={14}
-                outerRadius={24}
+                innerRadius={26}
+                outerRadius={40}
                 paddingAngle={1}
                 stroke="rgba(0,0,0,0)"
                 isAnimationActive={false}
@@ -203,16 +185,18 @@ function PositionAmountDonut({
                 contentStyle={{ backgroundColor: '#11151c', border: '1px solid rgba(255,255,255,0.08)', borderRadius: '8px', fontSize: '11px' }}
                 formatter={(value: number | string, name: string) => {
                   const n = Number(value);
-                  if (!Number.isFinite(n)) return ['—', name];
-                  return [`$${Math.round(n).toLocaleString()}`, name];
+                  if (!Number.isFinite(n) || total <= 0) return ['—', name];
+                  return [`${pct(n)}% · $${Math.round(n).toLocaleString()}`, name];
                 }}
               />
             </RePieChart>
           </ResponsiveContainer>
         </div>
       )}
-      <div className="text-[9px] text-center font-mono text-ink-300 leading-none">
-        ${Math.round(total).toLocaleString()}
+      <div className="text-[9px] text-center font-mono leading-tight">
+        <span style={{ color: ETF_SLICE_COLOR }}>ETF {pct(etf)}%</span>
+        <span className="text-ink-600"> · </span>
+        <span style={{ color: COIN_SLICE_COLOR }}>코인 {pct(coin)}%</span>
       </div>
     </div>
   );
@@ -1413,22 +1397,18 @@ export default function App() {
     }).filter(d => d.exposure > 0);
   }, [historicalPrices, positions]);
 
-  const positionBookDonuts = useMemo(() => {
-    const etf: Array<{ name: string; value: number }> = [];
-    const coin: Array<{ name: string; value: number }> = [];
+  const positionMix = useMemo(() => {
+    let etf = 0;
+    let coin = 0;
     positions.forEach((pos) => {
       const amount = Math.abs(parseFloat(pos.positionAmt));
       const mark = parseFloat(pos.markPrice);
       const value = amount * mark;
       if (!Number.isFinite(value) || value < 1) return;
-      const row = { name: positionBase(pos.symbol), value };
-      if (isEtfLikePosition(pos.symbol, tradfiSymbols)) etf.push(row);
-      else coin.push(row);
+      if (isEtfLikePosition(pos.symbol, tradfiSymbols)) etf += value;
+      else coin += value;
     });
-    return {
-      etf: donutSlices(etf, ETF_DONUT_COLORS),
-      coin: donutSlices(coin, COIN_DONUT_COLORS),
-    };
+    return { etf, coin };
   }, [positions, tradfiSymbols]);
 
   // 1. WebSocket Management
@@ -3999,9 +3979,8 @@ export default function App() {
                 </LineChart>
               </ResponsiveContainer>
               </div>
-              <div className="min-w-[88px] basis-0 flex flex-col justify-center gap-1" style={{ flex: 1 }}>
-                <PositionAmountDonut title="ETF" rows={positionBookDonuts.etf} />
-                <PositionAmountDonut title="코인" rows={positionBookDonuts.coin} />
+              <div className="min-w-[88px] basis-0" style={{ flex: 1 }}>
+                <PositionMixDonut etf={positionMix.etf} coin={positionMix.coin} />
               </div>
               </div>
             </div>
