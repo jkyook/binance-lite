@@ -153,15 +153,22 @@ function PositionMixDonut({
   etf: number;
   coin: number;
 }) {
-  const total = etf + coin;
+  const etfSize = Math.abs(etf);
+  const coinSize = Math.abs(coin);
+  const total = etfSize + coinSize;
   const rows = [
-    { name: 'ETF', value: etf, color: ETF_SLICE_COLOR },
-    { name: '코인', value: coin, color: COIN_SLICE_COLOR },
-  ].filter((row) => row.value > 0);
+    { name: 'ETF', value: etfSize, signed: etf, color: ETF_SLICE_COLOR },
+    { name: '코인', value: coinSize, signed: coin, color: COIN_SLICE_COLOR },
+  ].filter((row) => row.value >= 1);
   const pct = (value: number) => (total > 0 ? Math.round((value / total) * 100) : 0);
+  const signedUsd = (value: number) => {
+    const n = Math.round(value);
+    const body = Math.abs(n).toLocaleString();
+    return n < 0 ? `−$${body}` : `$${body}`;
+  };
   return (
     <div className="min-w-0 h-full flex flex-col justify-center">
-      {total <= 0 ? (
+      {total < 1 ? (
         <div className="h-[92px] flex items-center justify-center text-[9px] text-ink-500">없음</div>
       ) : (
         <div className="h-[92px]">
@@ -185,8 +192,9 @@ function PositionMixDonut({
                 contentStyle={{ backgroundColor: '#11151c', border: '1px solid rgba(255,255,255,0.08)', borderRadius: '8px', fontSize: '11px' }}
                 formatter={(value: number | string, name: string) => {
                   const n = Number(value);
-                  if (!Number.isFinite(n) || total <= 0) return ['—', name];
-                  return [`${pct(n)}% · $${Math.round(n).toLocaleString()}`, name];
+                  const row = rows.find((item) => item.name === name);
+                  if (!Number.isFinite(n) || total < 1 || !row) return ['—', name];
+                  return [`${pct(n)}% · 순 ${signedUsd(row.signed)}`, name];
                 }}
               />
             </RePieChart>
@@ -194,9 +202,9 @@ function PositionMixDonut({
         </div>
       )}
       <div className="text-[9px] text-center font-mono leading-tight">
-        <span style={{ color: ETF_SLICE_COLOR }}>ETF {pct(etf)}%</span>
+        <span style={{ color: ETF_SLICE_COLOR }}>ETF {pct(etfSize)}%</span>
         <span className="text-ink-600"> · </span>
-        <span style={{ color: COIN_SLICE_COLOR }}>코인 {pct(coin)}%</span>
+        <span style={{ color: COIN_SLICE_COLOR }}>코인 {pct(coinSize)}%</span>
       </div>
     </div>
   );
@@ -1401,12 +1409,16 @@ export default function App() {
     let etf = 0;
     let coin = 0;
     positions.forEach((pos) => {
-      const amount = Math.abs(parseFloat(pos.positionAmt));
-      const mark = parseFloat(pos.markPrice);
-      const value = amount * mark;
-      if (!Number.isFinite(value) || value < 1) return;
-      if (isEtfLikePosition(pos.symbol, tradfiSymbols)) etf += value;
-      else coin += value;
+      const amt = parseFloat(pos.positionAmt) || 0;
+      const mark = parseFloat(pos.markPrice) || 0;
+      const sideRaw = String((pos as FuturesPosition & { positionSide?: string }).positionSide || '').toUpperCase();
+      let usd = amt * mark;
+      if (!Number.isFinite(usd)) return;
+      if (sideRaw === 'SHORT' && usd > 0) usd = -Math.abs(usd);
+      else if (sideRaw === 'LONG' && usd < 0) usd = Math.abs(usd);
+      if (Math.abs(usd) < 1) return;
+      if (isEtfLikePosition(pos.symbol, tradfiSymbols)) etf += usd;
+      else coin += usd;
     });
     return { etf, coin };
   }, [positions, tradfiSymbols]);
