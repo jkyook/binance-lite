@@ -1052,12 +1052,18 @@ export default function App() {
       volatileUsdt: volatileUsdt + jupiterVolatile,
       totalWallet: stableUsdt + volatileUsdt + jupiterStable + jupiterVolatile,
       futuresWallet,
+      futuresStable,
+      futuresVolatile,
+      extraStable,
+      extraVolatile,
       extraWallet: extraStable + extraVolatile + jupiterStable + jupiterVolatile,
       extraByWallet,
       stableAssets: Array.from(stableSet),
       volatileAssets: Array.from(volatileSet),
       includesOtherWallets: extraStable + extraVolatile + Math.abs(jupiterStable) + Math.abs(jupiterVolatile) > 0.01,
       jupiterUsd: jupiterStable + jupiterVolatile,
+      jupiterStable,
+      jupiterVolatile,
     };
   }, [accountInfo, allWalletsDetails, allWalletsOverview, jupiterPortfolio]);
 
@@ -1327,82 +1333,144 @@ export default function App() {
     return Array.from(new Set(names));
   }, [positions, tradfiSymbols]);
 
-  const scenarioResults = useMemo(() => {
-    if (!accountInfo || !accountInfo.assets) return [];
+  const scenarioView = useMemo(() => {
+    const empty = {
+      rows: [] as Array<{
+        pct: number;
+        upnl: number;
+        walletBalance: number;
+        marginBalance: number;
+        marginRatio: number;
+        marginBuffer: number;
+        cushionPercent: number;
+        pnlToCollateral: number;
+        effectiveLeverage: number;
+        exposure: number;
+        maintMargin: number;
+        liquidated: boolean;
+      }>,
+      binanceCoin: 0,
+      jupiterCoin: 0,
+      coinPosition: 0,
+      coinUpnl: 0,
+      baseExposure: 0,
+      liqDownPct: null as number | null,
+      liqUpPct: null as number | null,
+    };
+    if (!accountInfo || !accountInfo.assets) return empty;
 
-    const scenarios = [-50, -40, -30, -20, -10, -5, 0, 5, 10, 20, 30, 50, 100, 200, 300];
-    const { stableUsdt: stableCollateralUsdt, volatileUsdt: volatileCollateralUsdt } = scenarioCollateral;
+    const markedFutures = walletCollateralRows
+      .filter((row) => !row.stable && Number.isFinite(row.usdt))
+      .reduce((sum, row) => sum + row.usdt, 0);
+    const hasMarkedFuturesCoin = walletCollateralRows.some((row) => !row.stable && Math.abs(row.usdt) >= 1);
+    const futuresCoin = hasMarkedFuturesCoin ? markedFutures : scenarioCollateral.futuresVolatile;
+    const binanceCoin = futuresCoin + scenarioCollateral.extraVolatile;
+    const jupiterCoin = scenarioCollateral.jupiterVolatile;
 
-    return scenarios.map(pct => {
-      const change = pct / 100;
-      let totalUPNL = 0;
-      let totalMaintMargin = 0;
-      let totalExposure = 0;
-      let scenarioNetExposure = 0;
-
-      positions.forEach(pos => {
-        const amt = parseFloat(pos.positionAmt);
-        const markPrice = parseFloat(pos.markPrice);
-        const entryPrice = parseFloat(pos.entryPrice);
-
-        const posInfo = accountInfo.positions?.find((p: any) => p.symbol === pos.symbol);
-        const currentMaintMargin = parseFloat(posInfo?.maintMargin || '0');
-        const currentNotional = Math.abs(amt * markPrice);
-        const maintMarginRate = currentNotional > 0 ? currentMaintMargin / currentNotional : 0.004;
-
-        // ETF·주식·원자재·금토큰은 코인 하락률을 적용하지 않고 현재 마크를 유지한다.
-        const shocked = isEtfLikePosition(pos.symbol, tradfiSymbols) ? 0 : change;
-        const newMarkPrice = markPrice * (1 + shocked);
-        const newUPNL = amt * (newMarkPrice - entryPrice);
-        const newNotional = Math.abs(amt * newMarkPrice);
-        const newMaintMargin = newNotional * (maintMarginRate || 0.004);
-
-        totalUPNL += newUPNL;
-        totalMaintMargin += newMaintMargin;
-        totalExposure += newNotional;
-        scenarioNetExposure += amt * newMarkPrice;
-      });
-
-      // 스테이블 고정 + 비스테이블 담보 × (1+Δ%)
-      const scenarioWalletBalance =
-        stableCollateralUsdt + volatileCollateralUsdt * Math.max(0, 1 + change);
-      const marginBalance = scenarioWalletBalance + totalUPNL;
-      const marginBuffer = marginBalance - totalMaintMargin;
-
-      // MR은 연속값. MB≤0이면 분모가 깨지므로 큰 값으로 표현(하드캡 100% 금지 → 표가 갑자기 안 바뀜)
-      let marginRatio: number;
-      if (totalMaintMargin <= 0) {
-        marginRatio = 0;
-      } else if (marginBalance <= 0) {
-        marginRatio = 999;
-      } else {
-        marginRatio = (totalMaintMargin / marginBalance) * 100;
+    type ScenarioLeg = { etf: boolean; mark: number; amt: number; mmr: number; signed0: number };
+    const legs: ScenarioLeg[] = [];
+    let coinUpnl = 0;
+    positions.forEach((pos) => {
+      const amt = parseFloat(pos.positionAmt);
+      const mark = parseFloat(pos.markPrice);
+      if (!Number.isFinite(amt) || Math.abs(amt) < 1e-12 || !(mark > 0)) return;
+      const etf = isEtfLikePosition(pos.symbol, tradfiSymbols);
+      const posInfo = accountInfo.positions?.find((p: any) => p.symbol === pos.symbol);
+      const currentMaint = parseFloat(posInfo?.maintMargin || '0') || 0;
+      const absNotional = Math.abs(amt * mark);
+      const mmr = absNotional > 0 ? currentMaint / absNotional : 0.004;
+      const sideRaw = String((pos as FuturesPosition & { positionSide?: string }).positionSide || '').toUpperCase();
+      let signed0 = amt * mark;
+      if (sideRaw === 'SHORT' && signed0 > 0) signed0 = -Math.abs(signed0);
+      else if (sideRaw === 'LONG' && signed0 < 0) signed0 = Math.abs(signed0);
+      if (!etf) {
+        const reported = parseFloat(pos.unRealizedProfit);
+        const entry = parseFloat(pos.entryPrice);
+        coinUpnl += Number.isFinite(reported) ? reported : amt * (mark - entry);
       }
+      legs.push({ etf, mark, amt, mmr: mmr || 0.004, signed0 });
+    });
 
-      const absoluteNetExposure = Math.abs(scenarioNetExposure);
-      const effectiveLeverage = marginBalance > 0 ? totalExposure / marginBalance : 0;
-      // Cushion: 순노출 대비 버퍼 %. 이미 청산이면 0 이하로 유지(표시는 표에서 처리)
-      const cushionPercent =
-        absoluteNetExposure > 0 ? (marginBuffer / absoluteNetExposure) * 100 : (marginBuffer >= 0 ? 999 : 0);
+    const coinPosition = legs.filter((leg) => !leg.etf).reduce((sum, leg) => sum + leg.signed0, 0);
+    // 포지션 마크평가 = 진입 명목 + 미실현. 기준 노출은 그 마크평가를 쓴다.
+    const baseExposure = binanceCoin + jupiterCoin + coinPosition;
+    const futuresMargin0 = parseFloat(accountInfo.totalMarginBalance || '0') || 0;
+    const equity0 =
+      futuresMargin0 +
+      scenarioCollateral.extraStable +
+      scenarioCollateral.extraVolatile +
+      scenarioCollateral.jupiterStable +
+      scenarioCollateral.jupiterVolatile;
 
+    const evalAt = (pct: number) => {
+      const change = pct / 100;
+      const factor = Math.max(0, 1 + change);
+      let maint = 0;
+      let gross = 0;
+      let exposure = (binanceCoin + jupiterCoin) * factor;
+      for (const leg of legs) {
+        const absNow = Math.abs(leg.amt * leg.mark);
+        if (leg.etf) {
+          maint += absNow * leg.mmr;
+          gross += absNow;
+          continue;
+        }
+        const signed = leg.signed0 * factor;
+        exposure += signed;
+        gross += Math.abs(signed);
+        maint += Math.abs(signed) * leg.mmr;
+      }
+      const marginBalance = equity0 + baseExposure * change;
+      const marginBuffer = marginBalance - maint;
+      let marginRatio = 0;
+      if (maint <= 0) marginRatio = 0;
+      else if (marginBalance <= 0) marginRatio = 999;
+      else marginRatio = (maint / marginBalance) * 100;
+      const absExp = Math.abs(exposure);
+      const cushionPercent = absExp > 0 ? (marginBuffer / absExp) * 100 : marginBuffer >= 0 ? 999 : 0;
       const liquidated = marginBuffer <= 0 || marginRatio >= 100;
-
+      const upnl = coinUpnl + coinPosition * change;
       return {
         pct,
-        upnl: totalUPNL,
-        walletBalance: scenarioWalletBalance,
+        upnl,
+        walletBalance: equity0 - coinUpnl,
         marginBalance,
         marginRatio,
         marginBuffer,
         cushionPercent,
-        pnlToCollateral: scenarioWalletBalance > 0 ? (totalUPNL / scenarioWalletBalance) * 100 : -100,
-        effectiveLeverage,
-        exposure: totalExposure,
-        maintMargin: totalMaintMargin,
+        pnlToCollateral: equity0 !== 0 ? (upnl / equity0) * 100 : -100,
+        effectiveLeverage: marginBalance > 0 ? gross / marginBalance : 0,
+        exposure,
+        maintMargin: maint,
         liquidated,
       };
-    });
-  }, [accountInfo, positions, scenarioCollateral, tradfiSymbols]);
+    };
+
+    const scenarios = [-50, -40, -30, -20, -10, -5, 0, 5, 10, 20, 30, 50, 100, 200, 300];
+    const rows = scenarios.map((pct) => evalAt(pct));
+    let liqDownPct: number | null = null;
+    for (let step = 0; step <= 190; step += 1) {
+      const pct = -step * 0.5;
+      if (evalAt(pct).liquidated) {
+        liqDownPct = pct;
+        break;
+      }
+    }
+    let liqUpPct: number | null = null;
+    if (liqDownPct == null) {
+      for (let step = 1; step <= 600; step += 1) {
+        const pct = step * 0.5;
+        if (evalAt(pct).liquidated) {
+          liqUpPct = pct;
+          break;
+        }
+      }
+    }
+
+    return { rows, binanceCoin, jupiterCoin, coinPosition, coinUpnl, baseExposure, liqDownPct, liqUpPct };
+  }, [accountInfo, positions, scenarioCollateral, tradfiSymbols, walletCollateralRows]);
+
+  const scenarioResults = scenarioView.rows;
 
   // Estimate Liquidation Price for Active Symbol
   const liquidationPriceEstimate = useMemo(() => {
@@ -4636,6 +4704,34 @@ export default function App() {
                 {showScenarios ? '간단히' : '표 펼치기'}
               </button>
             </div>
+            <div className="grid grid-cols-2 gap-2 mb-3">
+              <div className="panel-soft p-2.5">
+                <div className="text-[10px] text-ink-400">기준 노출</div>
+                <div className={`text-sm font-mono tabular-nums ${scenarioView.baseExposure < 0 ? 'text-danger' : 'text-white'}`}>
+                  {formatSignedUsd(scenarioView.baseExposure)}
+                </div>
+                <div className="mt-1 text-[10px] font-mono text-ink-500 leading-snug">
+                  바이낸스 {formatSignedUsd(scenarioView.binanceCoin)}
+                  {' · '}Jupiter {formatSignedUsd(scenarioView.jupiterCoin)}
+                  {' · '}포지션 {formatSignedUsd(scenarioView.coinPosition)}
+                </div>
+              </div>
+              <div className="panel-soft p-2.5">
+                <div className="text-[10px] text-ink-400">청산까지</div>
+                <div className={`text-sm font-mono tabular-nums ${scenarioView.liqDownPct != null && scenarioView.liqDownPct > -15 ? 'text-danger' : scenarioView.liqUpPct != null ? 'text-warn' : 'text-white'}`}>
+                  {scenarioView.liqDownPct == null
+                    ? scenarioView.liqUpPct == null
+                      ? '−95%까지 여유'
+                      : `상승 ${formatPct(scenarioView.liqUpPct)}`
+                    : scenarioView.liqDownPct === 0
+                      ? '현재'
+                      : formatPct(scenarioView.liqDownPct)}
+                </div>
+                <div className="mt-1 text-[10px] text-ink-500 leading-snug">
+                  미실현 {formatSignedUsd(scenarioView.coinUpnl)} 은 포지션 마크에 포함
+                </div>
+              </div>
+            </div>
             <div className="overflow-x-auto custom-scrollbar">
               <table className="w-full text-left text-[11px] font-mono">
                 <thead>
@@ -4677,13 +4773,13 @@ export default function App() {
             </div>
             <ul className="mt-3 text-[10px] text-ink-400 space-y-1 leading-relaxed">
               <li>
-                Δ%는 코인 포지션의 마크·uPnL·유지증거금에만 적용. ETF·주식·원자재와 금토큰(DRAM·PAXG·KORU 등)은 현재 마크를 유지
+                기준 노출 = 바이낸스·Jupiter 지갑의 비스테이블 코인 + 코인 선물 마크평가. 미실현은 그 마크평가 안에 있음. 스테이블·ETF·주식·금토큰은 빠짐
                 {scenarioExcludedEtf.length > 0 ? ` · 이번 제외: ${scenarioExcludedEtf.join(', ')}` : ''}
               </li>
-              <li>비스테이블 담보(Jupiter 포함)는 기존처럼 Δ%를 반영</li>
-              <li>순자산: (USD-M + Spot·Funding·Earn + Jupiter API 순자산) + 선물 uPnL. JLP는 Jupiter 순자산에 포함되며 따로 더하지 않음</li>
-              <li>Cushion: (순자산 − 유지증거금) ÷ |순노출| · 청산 시 0%</li>
-              <li>청산(포트폴리오 관점): 순자산 ≤ 유지증거금 또는 M.Ratio ≥ 100%</li>
+              <li>Δ%는 기준 노출에만 적용. ETF·주식·원자재와 금토큰은 현재 마크와 유지증거금을 유지</li>
+              <li>순자산 출발점: USD-M 마진잔고(미실현 포함) + Spot·Funding·Earn + Jupiter. JLP는 Jupiter 안에 있어 다시 더하지 않음</li>
+              <li>Cushion: (순자산 − 유지증거금) ÷ |기준 노출| · 청산 시 0%</li>
+              <li>청산까지 하락: 코인 가격이 그만큼 내리면 순자산이 유지증거금 이하가 되는 지점. 0.5% 간격, −95%까지</li>
               <li>
                 담보 합 $
                 {scenarioCollateral.totalWallet.toLocaleString(undefined, { maximumFractionDigits: 0 })}
@@ -4715,12 +4811,12 @@ export default function App() {
                 {scenarioCollateral.stableAssets.length > 0
                   ? ` (${scenarioCollateral.stableAssets.join(',')})`
                   : ''}{' '}
-                고정 · 변동 $
+                은 가격 충격에서 빠짐. 변동 코인 $
                 {scenarioCollateral.volatileUsdt.toLocaleString(undefined, { maximumFractionDigits: 0 })}
                 {scenarioCollateral.volatileAssets.length > 0
                   ? ` (${scenarioCollateral.volatileAssets.join(',')})`
                   : ''}{' '}
-                × (1+Δ%)
+                과 코인 포지션이 기준 노출
               </li>
               {scenarioCollateral.extraByWallet.length > 0 && (
                 <li>
