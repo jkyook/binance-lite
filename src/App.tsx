@@ -1359,6 +1359,7 @@ export default function App() {
       coinPosition: 0,
       coinUpnl: 0,
       baseExposure: 0,
+      equity0: 0,
       liqDownPct: null as number | null,
       liqUpPct: null as number | null,
     };
@@ -1397,16 +1398,20 @@ export default function App() {
     });
 
     const coinPosition = legs.filter((leg) => !leg.etf).reduce((sum, leg) => sum + leg.signed0, 0);
-    // 포지션 마크평가 = 진입 명목 + 미실현. 기준 노출은 그 마크평가를 쓴다.
+    // 포지션 마크평가 = 진입 명목 + 미실현. 가격이 움직일 때 더하는 금액은 이 코인 노출이다.
     const baseExposure = binanceCoin + jupiterCoin + coinPosition;
     const futuresMargin0 = parseFloat(accountInfo.totalMarginBalance || '0') || 0;
-    const equity0 =
-      futuresMargin0 +
-      scenarioCollateral.extraStable +
-      scenarioCollateral.extraVolatile +
-      scenarioCollateral.jupiterStable +
-      scenarioCollateral.jupiterVolatile +
-      scenarioCollateral.jupiterBorrow;
+    const futuresWalletRow = allWalletsOverview?.wallets?.find((w) =>
+      /futures|usd.?s?-?m|coin.?-?m|usdⓈ|usdm|coinm/i.test(w.name)
+    );
+    const otherWallets = allWalletsOverview && Number.isFinite(allWalletsOverview.totalUsdt)
+      ? allWalletsOverview.totalUsdt - (futuresWalletRow ? futuresWalletRow.balanceUsdt : 0)
+      : scenarioCollateral.extraStable + scenarioCollateral.extraVolatile;
+    const jupiterNet = jupiterPortfolio && Number.isFinite(jupiterPortfolio.totalUsd)
+      ? jupiterPortfolio.totalUsd
+      : scenarioCollateral.jupiterStable + scenarioCollateral.jupiterVolatile + scenarioCollateral.jupiterBorrow;
+    // 0% 순자산 = 지금 순자산. USD-M 마진(미실현 포함) + All Wallets의 선물 외 지갑 + Jupiter 칩.
+    const equity0 = futuresMargin0 + otherWallets + jupiterNet;
 
     const evalAt = (pct: number) => {
       const change = pct / 100;
@@ -1473,8 +1478,8 @@ export default function App() {
       }
     }
 
-    return { rows, binanceCoin, jupiterCoin, coinPosition, coinUpnl, baseExposure, liqDownPct, liqUpPct };
-  }, [accountInfo, positions, scenarioCollateral, tradfiSymbols, walletCollateralRows]);
+    return { rows, binanceCoin, jupiterCoin, coinPosition, coinUpnl, baseExposure, equity0, liqDownPct, liqUpPct };
+  }, [accountInfo, positions, scenarioCollateral, tradfiSymbols, walletCollateralRows, allWalletsOverview, jupiterPortfolio]);
 
   const scenarioResults = scenarioView.rows;
 
@@ -4738,6 +4743,10 @@ export default function App() {
                 </div>
               </div>
             </div>
+            <p className="mb-2 text-[10px] font-mono text-ink-400 leading-snug">
+              0% 순자산 {formatSignedUsd(scenarioView.equity0)}
+              {' · '}이후 순자산 = 이 금액 + 기준 노출 × Δ
+            </p>
             <div className="overflow-x-auto custom-scrollbar">
               <table className="w-full text-left text-[11px] font-mono">
                 <thead>
@@ -4782,8 +4791,8 @@ export default function App() {
                 기준 노출 = 바이낸스·Jupiter 지갑의 비스테이블 코인 + 코인 선물 마크평가. 미실현은 그 마크평가 안에 있음. 스테이블·ETF·주식·금토큰과 Jupiter 대출은 빠짐
                 {scenarioExcludedEtf.length > 0 ? ` · 이번 제외: ${scenarioExcludedEtf.join(', ')}` : ''}
               </li>
-              <li>Δ%는 기준 노출에만 적용. ETF·주식·원자재와 금토큰은 현재 마크와 유지증거금을 유지</li>
-              <li>순자산 출발점: USD-M 마진잔고(미실현 포함) + Spot·Funding·Earn + Jupiter. JLP는 Jupiter 안에 있어 다시 더하지 않음</li>
+              <li>0% 순자산 = USD-M 마진잔고(미실현 포함) + All Wallets에서 USD-M을 뺀 Spot·Earn + 상단 Jupiter. 가격이 움직이면 이 금액에 코인 기준 노출 × Δ만 더한다</li>
+              <li>ETF·주식·원자재와 금토큰, 스테이블은 그 Δ에 들어가지 않는다</li>
               <li>Cushion: (순자산 − 유지증거금) ÷ |기준 노출| · 청산 시 0%</li>
               <li>청산까지 하락: 코인 가격이 그만큼 내리면 순자산이 유지증거금 이하가 되는 지점. 0.5% 간격, −95%까지</li>
               <li>
