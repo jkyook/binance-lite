@@ -364,6 +364,37 @@ const WALLET_DETAILS_CACHE_MS = 180_000;
 const WALLET_DETAIL_GAP_MS = 450; // 상세 API 사이 간격 (IP 제한 완화)
 let trades24hCache: { at: number; data: any } | null = null;
 const TRADES_24H_CACHE_MS = 300_000; // 5분 — 증분 스캔과 함께 userTrades 호출 최소화
+let coinMarketCapCache: { at: number; caps: Record<string, number> } | null = null;
+const COIN_MARKET_CAP_CACHE_MS = 15 * 60 * 1000;
+
+async function loadCoinMarketCaps(): Promise<Record<string, number>> {
+  if (coinMarketCapCache && Date.now() - coinMarketCapCache.at < COIN_MARKET_CAP_CACHE_MS) {
+    return coinMarketCapCache.caps;
+  }
+  const url =
+    "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=250&page=1&sparkline=false";
+  const response = await fetch(url, { headers: { accept: "application/json" } });
+  if (!response.ok) {
+    if (coinMarketCapCache) return coinMarketCapCache.caps;
+    throw new Error(`시가총액 조회 실패 (${response.status})`);
+  }
+  const rows = await response.json();
+  const caps: Record<string, number> = {};
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      const sym = String(row?.symbol || "").trim().toUpperCase();
+      const cap = Number(row?.market_cap);
+      if (!sym || !(cap > 0) || caps[sym] != null) continue;
+      caps[sym] = cap;
+    }
+  }
+  if (Object.keys(caps).length < 20) {
+    if (coinMarketCapCache) return coinMarketCapCache.caps;
+    throw new Error("시가총액 데이터가 비어 있습니다.");
+  }
+  coinMarketCapCache = { at: Date.now(), caps };
+  return caps;
+}
 
 const DEFAULT_JUPITER_WALLET = "8nX7ULNGGapgbYrJzFsgKyPYog8jXtKREcWEMyvSjZG9";
 const JUPITER_WALLET = (process.env.JUPITER_WALLET || DEFAULT_JUPITER_WALLET).trim();
@@ -1618,6 +1649,15 @@ async function startServer() {
 
   apiRouter.get("/rate-stats", (_req, res) => {
     res.json(rateSnapshot());
+  });
+
+  apiRouter.get("/market/caps", async (_req, res) => {
+    try {
+      const caps = await loadCoinMarketCaps();
+      res.json({ caps, updatedAt: coinMarketCapCache?.at || Date.now() });
+    } catch (err: any) {
+      sendApiError(res, err);
+    }
   });
 
   apiRouter.get("/futures/exchange-info", async (req, res) => {

@@ -273,6 +273,91 @@ const formatSignedUsd = (raw: number) => {
   return '$0';
 };
 
+type MarketBoardRow = {
+  symbol: string;
+  base: string;
+  price: number;
+  change: number;
+  marketCap: number;
+  quoteVolume: number;
+};
+
+const formatMarketCap = (value: number) => {
+  if (!(value > 0)) return '—';
+  if (value >= 1e12) return `$${(value / 1e12).toFixed(2)}T`;
+  if (value >= 1e9) return `$${(value / 1e9).toFixed(2)}B`;
+  if (value >= 1e6) return `$${(value / 1e6).toFixed(1)}M`;
+  return `$${Math.round(value).toLocaleString()}`;
+};
+
+const marketCapLookup = (base: string, caps: Record<string, number>) => {
+  const direct = Number(caps[base]);
+  if (direct > 0) return { cap: direct, key: base };
+  const stripped = base.replace(/^(1000000|1000)/, '');
+  if (stripped !== base && Number(caps[stripped]) > 0) return { cap: Number(caps[stripped]), key: stripped };
+  if (base.startsWith('1M') && base.length > 2 && Number(caps[base.slice(2)]) > 0) {
+    return { cap: Number(caps[base.slice(2)]), key: base.slice(2) };
+  }
+  return { cap: 0, key: base };
+};
+
+const buildMarketBoard = (
+  tickers: Array<{ symbol?: string; lastPrice?: string; priceChangePercent?: string; quoteVolume?: string }>,
+  caps: Record<string, number>,
+  info: any,
+  tradfi: Set<string>,
+): MarketBoardRow[] => {
+  const allowed = new Map<string, string>();
+  const listed = info?.symbols;
+  if (Array.isArray(listed)) {
+    for (const row of listed) {
+      if (row?.contractType !== 'PERPETUAL') continue;
+      if (row?.status !== 'TRADING') continue;
+      if (String(row?.quoteAsset || '').toUpperCase() !== 'USDT') continue;
+      const kind = String(row?.underlyingType || '');
+      if (kind && kind !== 'COIN') continue;
+      const symbol = String(row?.symbol || '').toUpperCase();
+      const base = String(row?.baseAsset || positionBase(symbol)).toUpperCase();
+      if (!symbol || isEtfLikePosition(symbol, tradfi)) continue;
+      allowed.set(symbol, base);
+    }
+  }
+  const byKey = new Map<string, MarketBoardRow>();
+  for (const raw of tickers) {
+    const symbol = String(raw?.symbol || '').toUpperCase();
+    let base = allowed.get(symbol);
+    if (!base) {
+      if (allowed.size > 0) continue;
+      if (!symbol.endsWith('USDT') || symbol.includes('_')) continue;
+      base = positionBase(symbol);
+      if (isEtfLikePosition(symbol, tradfi)) continue;
+    }
+    const price = parseFloat(raw?.lastPrice || '');
+    const change = parseFloat(raw?.priceChangePercent || '');
+    const quoteVolume = parseFloat(raw?.quoteVolume || '');
+    if (!(price > 0) || !Number.isFinite(change)) continue;
+    const looked = marketCapLookup(base, caps);
+    const next: MarketBoardRow = {
+      symbol,
+      base,
+      price,
+      change,
+      marketCap: looked.cap,
+      quoteVolume: Number.isFinite(quoteVolume) ? quoteVolume : 0,
+    };
+    const prev = byKey.get(looked.key);
+    if (!prev) {
+      byKey.set(looked.key, next);
+      continue;
+    }
+    const nextExact = next.base === looked.key;
+    const prevExact = prev.base === looked.key;
+    if (nextExact && !prevExact) byKey.set(looked.key, next);
+    else if (nextExact === prevExact && next.quoteVolume > prev.quoteVolume) byKey.set(looked.key, next);
+  }
+  return Array.from(byKey.values());
+};
+
 const formatTickerPrice = (raw?: string | number | null) => {
   const v = typeof raw === 'number' ? raw : parseFloat(String(raw ?? ''));
   if (!Number.isFinite(v) || v <= 0) return null;
@@ -533,6 +618,16 @@ export default function App() {
   const trades24hChipRef = useRef<HTMLDivElement | null>(null);
   const trades24hAtRef = useRef(0);
   const TRADES_24H_GAP_MS = 300_000;
+  const [marketBoardOpen, setMarketBoardOpen] = useState(false);
+  const [marketBoardSort, setMarketBoardSort] = useState<'mcap' | 'gain'>('mcap');
+  const [marketBoardRows, setMarketBoardRows] = useState<MarketBoardRow[]>([]);
+  const [marketBoardLoading, setMarketBoardLoading] = useState(false);
+  const [marketBoardError, setMarketBoardError] = useState<string | null>(null);
+  const [marketCapsReady, setMarketCapsReady] = useState(true);
+  const marketBoardRef = useRef<HTMLDivElement | null>(null);
+  const marketBoardAtRef = useRef(0);
+  const marketBoardHadInfoRef = useRef(false);
+  const MARKET_BOARD_GAP_MS = 20_000;
   const [jupiterPortfolio, setJupiterPortfolio] = useState<{
     address: string;
     totalUsd: number;
@@ -1009,6 +1104,58 @@ export default function App() {
     document.addEventListener('mousedown', onDoc);
     return () => document.removeEventListener('mousedown', onDoc);
   }, [trades24hOpen]);
+
+  useEffect(() => {
+    if (!marketBoardOpen) return;
+    const onDoc = (e: MouseEvent) => {
+      if (!marketBoardRef.current?.contains(e.target as Node)) {
+        setMarketBoardOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDoc);
+    return () => document.removeEventListener('mousedown', onDoc);
+  }, [marketBoardOpen]);
+
+  const fetchMarketBoard = async (opts?: { force?: boolean }) => {
+    const force = !!opts?.force;
+    const hasInfo = Array.isArray(exchangeInfo?.symbols) && exchangeInfo.symbols.length > 0;
+    if (
+      !force &&
+      marketBoardHadInfoRef.current &&
+      marketBoardAtRef.current > 0 &&
+      Date.now() - marketBoardAtRef.current < MARKET_BOARD_GAP_MS &&
+      marketBoardRows.length > 0
+    ) {
+      return;
+    }
+    setMarketBoardLoading(true);
+    try {
+      const [tickers, caps] = await Promise.all([
+        BinanceService.getFuturesTicker24hAll(),
+        BinanceService.getMarketCaps().catch(() => ({}) as Record<string, number>),
+      ]);
+      const rows = buildMarketBoard(tickers, caps, exchangeInfo, tradfiSymbols);
+      marketBoardAtRef.current = Date.now();
+      if (hasInfo) marketBoardHadInfoRef.current = true;
+      setMarketCapsReady(Object.keys(caps).length > 0);
+      setMarketBoardRows(rows);
+      setMarketBoardError(rows.length ? null : '표시할 시세가 없습니다.');
+    } catch (e: any) {
+      setMarketBoardError(e?.message || '시장현황 조회 실패');
+    } finally {
+      setMarketBoardLoading(false);
+    }
+  };
+
+  const marketBoardShown = useMemo(() => {
+    const rows = marketBoardRows.slice();
+    if (marketBoardSort === 'gain') {
+      rows.sort((a, b) => b.change - a.change || b.marketCap - a.marketCap);
+    } else {
+      rows.sort((a, b) => b.marketCap - a.marketCap || b.quoteVolume - a.quoteVolume);
+    }
+    return rows.slice(0, 120);
+  }, [marketBoardRows, marketBoardSort]);
 
   const fetchTrades24h = async (opts?: { force?: boolean }) => {
     const force = !!opts?.force;
@@ -3575,6 +3722,100 @@ export default function App() {
                   선물 체결 기준. 포지션·주문·손익 심볼만 조회합니다.
                 </p>
               </div>
+            </div>
+            <div ref={marketBoardRef} className="relative">
+              <button
+                type="button"
+                className={`kpi-chip items-center justify-center min-w-[88px] cursor-pointer select-none ${marketBoardOpen ? 'border-accent/40' : ''}`}
+                onClick={() => {
+                  setMarketBoardOpen((o) => {
+                    const next = !o;
+                    if (next) void fetchMarketBoard({ force: false });
+                    return next;
+                  });
+                }}
+                title={marketBoardOpen ? '클릭하면 닫기' : '현재 가격과 등락률'}
+              >
+                <span className="metric-label">시장현황</span>
+              </button>
+              {marketBoardOpen && (
+                <div
+                  className="absolute right-0 top-full z-[60] mt-1.5 w-[min(440px,calc(100vw-2rem))] rounded-xl border border-white/10 bg-ink-950/95 p-2.5 shadow-2xl shadow-black/50 backdrop-blur-md"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-ink-400">시장현황</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        className={`text-[10px] px-2 py-0.5 rounded-md border font-semibold ${marketBoardSort === 'mcap' ? 'border-accent/40 bg-accent/10 text-accent' : 'border-white/10 text-ink-400 hover:text-white'}`}
+                        onClick={() => setMarketBoardSort('mcap')}
+                      >
+                        시가총액
+                      </button>
+                      <button
+                        type="button"
+                        className={`text-[10px] px-2 py-0.5 rounded-md border font-semibold ${marketBoardSort === 'gain' ? 'border-accent/40 bg-accent/10 text-accent' : 'border-white/10 text-ink-400 hover:text-white'}`}
+                        onClick={() => setMarketBoardSort('gain')}
+                      >
+                        상승↓
+                      </button>
+                      <button
+                        type="button"
+                        className="text-[10px] text-accent hover:underline disabled:opacity-40"
+                        disabled={marketBoardLoading}
+                        onClick={() => void fetchMarketBoard({ force: true })}
+                      >
+                        {marketBoardLoading ? '로딩…' : '새로고침'}
+                      </button>
+                      <button
+                        type="button"
+                        className="text-[10px] text-ink-500 hover:text-white"
+                        onClick={() => setMarketBoardOpen(false)}
+                      >
+                        닫기
+                      </button>
+                    </div>
+                  </div>
+                  {marketBoardError && marketBoardRows.length === 0 ? (
+                    <div className="text-[11px] text-danger py-2 leading-snug">{marketBoardError}</div>
+                  ) : marketBoardLoading && marketBoardRows.length === 0 ? (
+                    <div className="text-[11px] text-ink-500 py-2">불러오는 중…</div>
+                  ) : (
+                    <>
+                      <div className="mb-1 grid grid-cols-[1fr_auto_auto_auto] gap-x-3 px-0.5 text-[9px] uppercase tracking-wider text-ink-600">
+                        <span>종목</span>
+                        <span className="text-right w-[72px]">가격</span>
+                        <span className="text-right w-[64px]">등락</span>
+                        <span className="text-right w-[64px]">시총</span>
+                      </div>
+                      <ul className="max-h-[min(420px,60vh)] overflow-y-auto custom-scrollbar overscroll-contain">
+                        {marketBoardShown.map((row) => (
+                          <li
+                            key={row.symbol}
+                            className="grid grid-cols-[1fr_auto_auto_auto] gap-x-3 items-center text-[11px] font-mono border-b border-white/[0.04] last:border-0 py-1"
+                          >
+                            <span className="text-white truncate">{row.base}</span>
+                            <span className="text-ink-200 tabular-nums text-right w-[72px]">
+                              ${formatTickerPrice(row.price)}
+                            </span>
+                            <span className={`tabular-nums text-right w-[64px] ${row.change >= 0 ? 'text-ok' : 'text-danger'}`}>
+                              {formatPct(row.change)}
+                            </span>
+                            <span className="text-ink-400 tabular-nums text-right w-[64px]">
+                              {formatMarketCap(row.marketCap)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                  <p className="mt-1.5 pt-1.5 border-t border-white/[0.06] text-[9px] text-ink-600 leading-snug">
+                    USDT 무기한 코인 시세. 시가총액은 큰 순, 상승은 24시간 등락률 높은 순. ETF·금 토큰은 빼 두었습니다.
+                    {!marketCapsReady ? ' 시가총액이 비어 거래대금 순으로 보입니다.' : ''}
+                  </p>
+                </div>
+              )}
             </div>
           </div>
 

@@ -365,6 +365,33 @@ export class BinanceService {
     return response.json();
   }
 
+  static async getMarketCaps(): Promise<Record<string, number>> {
+    const response = await fetch('/api/market/caps');
+    if (!response.ok) {
+      const errorText = await response.text();
+      let errorMsg = '시가총액 조회 실패';
+      try {
+        const errorJson = JSON.parse(errorText);
+        errorMsg = errorJson.error || errorJson.msg || errorMsg;
+      } catch (e) {
+        errorMsg = errorText || errorMsg;
+      }
+      throw new Error(errorMsg);
+    }
+    const data = await response.json();
+    const caps = data?.caps;
+    return caps && typeof caps === 'object' ? caps as Record<string, number> : {};
+  }
+
+  static async getFuturesTicker24hAll(): Promise<Array<{ symbol?: string; lastPrice?: string; priceChangePercent?: string; quoteVolume?: string }>> {
+    const response = await fetch('https://fapi.binance.com/fapi/v1/ticker/24hr');
+    if (!response.ok) {
+      throw new Error(`시세 조회 실패 (${response.status})`);
+    }
+    const data = await response.json();
+    return Array.isArray(data) ? data : [];
+  }
+
   static async getFuturesTrades24h(refresh = false): Promise<FuturesTrades24h> {
     const response = await fetch(`/api/futures/trades-24h${refresh ? '?refresh=1' : ''}`);
     if (!response.ok) {
