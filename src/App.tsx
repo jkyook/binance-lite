@@ -3082,7 +3082,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="px-4 lg:px-6 pb-3 flex flex-nowrap items-stretch gap-1.5 overflow-x-auto">
+          <div className="px-4 lg:px-6 pb-3 flex flex-nowrap items-stretch gap-1.5 overflow-visible">
             <div
               ref={exposedChipRef}
               className={`kpi-chip relative cursor-pointer select-none ${exposedOpen ? 'border-accent/40' : ''}`}
