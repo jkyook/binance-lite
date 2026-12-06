@@ -4744,6 +4744,17 @@ export default function App() {
                     : scenarioView.liqDownPct === 0
                       ? '현재'
                       : formatPct(scenarioView.liqDownPct)}
+                  {(() => {
+                    const liqPct = scenarioView.liqDownPct ?? scenarioView.liqUpPct;
+                    const raw = stats['BTCUSDT']?.price
+                      ?? positions.find((p) => p.symbol === 'BTCUSDT')?.markPrice;
+                    const btc = typeof raw === 'number' ? raw : parseFloat(String(raw ?? ''));
+                    if (liqPct == null || !(btc > 0)) return null;
+                    const at = btc * (1 + liqPct / 100);
+                    const text = formatTickerPrice(at);
+                    if (!text) return null;
+                    return <span className="ml-1.5 text-ink-300">BTC ${text}</span>;
+                  })()}
                 </div>
                 <div className="mt-1 text-[10px] text-ink-500 leading-snug">
                   미실현 {formatSignedUsd(scenarioView.coinUpnl)} 은 포지션 마크에 포함
