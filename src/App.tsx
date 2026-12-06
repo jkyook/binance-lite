@@ -3122,7 +3122,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="px-4 lg:px-6 pb-5 flex flex-nowrap items-stretch gap-1.5 overflow-visible">
+          <div className="px-4 lg:px-6 pb-3 flex flex-nowrap items-stretch gap-1.5 overflow-visible">
             <div
               ref={exposedChipRef}
               className={`kpi-chip relative cursor-pointer select-none ${exposedOpen ? 'border-accent/40' : ''}`}
@@ -3845,30 +3845,29 @@ export default function App() {
                 title={marketBoardOpen ? '클릭하면 닫기' : '현재 가격과 등락률. 김프 = 업비트 BTC ÷ (바이낸스 BTC × 원/달러) − 1'}
               >
                 <span className="metric-label">시장현황</span>
+                {(() => {
+                  const btc = parseFloat(String(stats['BTCUSDT']?.price ?? ''));
+                  const prem =
+                    upbitBtcKrw != null && usdKrwRate != null && usdKrwRate > 0 && btc > 0
+                      ? upbitBtcKrw / (btc * usdKrwRate) - 1
+                      : null;
+                  const text = prem == null
+                    ? '김프 —'
+                    : `김프 ${prem >= 0 ? '+' : ''}${(prem * 100).toFixed(2)}%`;
+                  return (
+                    <span
+                      className={`whitespace-nowrap text-[10px] font-mono tabular-nums leading-none ${
+                        prem == null ? 'text-ink-500' : prem >= 0 ? 'text-ok' : 'text-danger'
+                      }`}
+                    >
+                      {text}
+                    </span>
+                  );
+                })()}
               </button>
-              {(() => {
-                const btc = parseFloat(String(stats['BTCUSDT']?.price ?? ''));
-                const prem =
-                  upbitBtcKrw != null && usdKrwRate != null && usdKrwRate > 0 && btc > 0
-                    ? upbitBtcKrw / (btc * usdKrwRate) - 1
-                    : null;
-                const text = prem == null
-                  ? '김프 —'
-                  : `김프 ${prem >= 0 ? '+' : ''}${(prem * 100).toFixed(2)}%`;
-                return (
-                  <div
-                    className={`pointer-events-none absolute left-1/2 top-full z-10 mt-1 -translate-x-1/2 whitespace-nowrap text-[10px] font-mono tabular-nums leading-none ${
-                      prem == null ? 'text-ink-500' : prem >= 0 ? 'text-ok' : 'text-danger'
-                    }`}
-                    title="업비트 BTC ÷ (바이낸스 BTC × 원/달러) − 1"
-                  >
-                    {text}
-                  </div>
-                );
-              })()}
               {marketBoardOpen && (
                 <div
-                  className="absolute right-0 top-full z-[60] mt-5 w-[min(440px,calc(100vw-2rem))] rounded-xl border border-white/10 bg-ink-950/95 p-2.5 shadow-2xl shadow-black/50 backdrop-blur-md"
+                  className="absolute right-0 top-full z-[60] mt-1.5 w-[min(440px,calc(100vw-2rem))] rounded-xl border border-white/10 bg-ink-950/95 p-2.5 shadow-2xl shadow-black/50 backdrop-blur-md"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <div className="mb-2 flex items-center justify-between gap-2">
