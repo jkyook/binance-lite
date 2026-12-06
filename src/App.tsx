@@ -3014,7 +3014,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="px-4 lg:px-6 pb-3 flex flex-wrap gap-2">
+          <div className="px-4 lg:px-6 pb-3 flex flex-nowrap items-stretch gap-1.5 overflow-x-auto">
             <div
               ref={exposedChipRef}
               className={`kpi-chip relative cursor-pointer select-none ${exposedOpen ? 'border-accent/40' : ''}`}
@@ -3723,7 +3723,7 @@ export default function App() {
                 </p>
               </div>
             </div>
-            <div ref={marketBoardRef} className="relative">
+            <div ref={marketBoardRef} className="relative self-stretch flex shrink-0">
               <button
                 type="button"
                 className={`kpi-chip market-board-btn items-center justify-center cursor-pointer select-none ${marketBoardOpen ? 'border-accent/40' : ''}`}
