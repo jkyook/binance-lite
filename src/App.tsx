@@ -264,6 +264,15 @@ const formatUsdCompact = (raw: string | number) => {
   return Math.round(v).toLocaleString();
 };
 
+const formatSignedUsd = (raw: number) => {
+  if (!Number.isFinite(raw)) return '$0';
+  const rounded = Math.round(raw);
+  const body = Math.abs(rounded).toLocaleString();
+  if (rounded < 0) return `−$${body}`;
+  if (rounded > 0) return `+$${body}`;
+  return '$0';
+};
+
 const formatTickerPrice = (raw?: string | number | null) => {
   const v = typeof raw === 'number' ? raw : parseFloat(String(raw ?? ''));
   if (!Number.isFinite(v) || v <= 0) return null;
@@ -938,7 +947,7 @@ export default function App() {
         }
       }
     }
-    // 별도 JLP(5,808.05)는 API 밖 포지션이라 순자산·담보에 넣지 않는다. Exposed 노셔널에만 표시.
+    // JLP는 Jupiter API 순자산에 들어 있다. Exposed에 같은 수량을 다시 더하지 않는다.
     if (Math.abs(jupiterStable) + Math.abs(jupiterVolatile) > 0.01) {
       extraByWallet.push({ name: 'Jupiter', stable: jupiterStable, volatile: jupiterVolatile });
     }
@@ -2191,40 +2200,17 @@ export default function App() {
   const longExposure = longExposureRows.reduce((acc, row) => acc + row.usd, 0);
   const shortExposure = shortExposureRows.reduce((acc, row) => acc + row.usd, 0);
   const netExposure = longExposure + shortExposure;
-  // Exposed = 포지션 노셔널 + 전체 지갑(USDT) + Jupiter 순자산(USD).
+  // Exposed = 롱−숏 순포지션 + 전체 지갑(USDT) + Jupiter 순자산(USD).
+  // 포지션은 절대값을 더하지 않는다. JLP는 Jupiter 순자산에 이미 있으므로 따로 더하지 않는다.
   // overview에 USD-M이 이미 포함되어 중복 없음. overview 없으면 USD-M wallet만 fallback.
-  // Jupiter API 자산·대출만 시나리오 순자산에 넣는다. 별도 JLP는 포지션이라 순자산에서 제외.
   const allWalletsUsdtForExposed =
     allWalletsOverview && Number.isFinite(allWalletsOverview.totalUsdt)
       ? allWalletsOverview.totalUsdt
       : parseFloat(accountBalance) || 0;
   const jupiterUsdForExposed =
     jupiterPortfolio && Number.isFinite(jupiterPortfolio.totalUsd) ? jupiterPortfolio.totalUsd : 0;
-  // API 순자산 밖 Jupiter 디파이 JLP. 2026-10-10 $27,000 / $4.648722 로 수량을 고정하고 시세로 재평가.
-  const jupiterDefiJlpQty = 27_000 / 4.648722;
-  let jupiterDefiJlpPrice = 4.648722;
-  if (jupiterPortfolio) {
-    let pricedQty = 0;
-    for (const group of jupiterPortfolio.groups) {
-      for (const row of group.rows) {
-        if (row.symbol !== 'JLP' || !(row.qty > 0) || !(row.usd > 0)) continue;
-        if (row.qty > pricedQty) {
-          pricedQty = row.qty;
-          jupiterDefiJlpPrice = row.usd / row.qty;
-        }
-      }
-    }
-  }
-  const jupiterDefiExtraUsd = jupiterDefiJlpQty * jupiterDefiJlpPrice;
   const totalValuationPlusWallet =
-    totalExposure + allWalletsUsdtForExposed + jupiterUsdForExposed + jupiterDefiExtraUsd;
-  const exposedPositionRows = positions
-    .map((p) => ({
-      symbol: p.symbol,
-      usd: Math.abs(parseFloat(p.positionAmt) || 0) * (parseFloat(p.markPrice) || 0),
-    }))
-    .filter((row) => Number.isFinite(row.usd) && row.usd >= 1)
-    .sort((a, b) => b.usd - a.usd);
+    netExposure + allWalletsUsdtForExposed + jupiterUsdForExposed;
   const headerQuoteSymbols = useMemo(() => {
     return positions
       .map((p) => ({
@@ -2920,18 +2906,18 @@ export default function App() {
                       className="w-full flex items-center justify-between gap-2 px-2 py-1.5 text-[11px] font-mono hover:bg-white/[0.03]"
                       onClick={() => setExpandedExposedSection((cur) => (cur === 'position' ? null : 'position'))}
                     >
-                      <span className="text-ink-300">포지션</span>
-                      <span className="text-accent tabular-nums">${formatUsdCompact(totalExposure)}</span>
+                      <span className="text-ink-300">포지션 순노출</span>
+                      <span className={`tabular-nums ${netExposure < 0 ? 'text-danger' : 'text-accent'}`}>{formatSignedUsd(netExposure)}</span>
                     </button>
                     {expandedExposedSection === 'position' && (
                       <ul className="px-2 pb-1.5 space-y-0.5 border-t border-white/[0.04]">
-                        {exposedPositionRows.slice(0, 40).map((row) => (
-                          <li key={row.symbol} className="flex justify-between gap-2 text-[10px] font-mono py-0.5">
-                            <span className="text-ink-400">{row.symbol}</span>
-                            <span className="text-white tabular-nums">${formatUsdCompact(row.usd)}</span>
+                        {positionExposureRows.slice(0, 40).map((row) => (
+                          <li key={row.key} className="flex justify-between gap-2 text-[10px] font-mono py-0.5">
+                            <span className="text-ink-400">{row.symbol} {row.side === 'SHORT' ? '숏' : '롱'}</span>
+                            <span className={`tabular-nums ${row.usd < 0 ? 'text-danger' : 'text-white'}`}>{formatSignedUsd(row.usd)}</span>
                           </li>
                         ))}
-                        {exposedPositionRows.length === 0 && (
+                        {positionExposureRows.length === 0 && (
                           <li className="text-[10px] text-ink-600 py-1">포지션 없음</li>
                         )}
                       </ul>
@@ -2984,16 +2970,6 @@ export default function App() {
                         )}
                       </ul>
                     )}
-                  </div>
-                  <div className="rounded-lg border border-white/[0.05] px-2 py-1.5">
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
-                      <span className="text-ink-300">JLP 디파이</span>
-                      <span className="text-accent tabular-nums">${formatUsdCompact(jupiterDefiExtraUsd)}</span>
-                    </div>
-                    <p className="mt-0.5 text-[10px] font-mono text-ink-500 tabular-nums">
-                      {jupiterDefiJlpQty.toLocaleString(undefined, { maximumFractionDigits: 2 })} JLP × $
-                      {jupiterDefiJlpPrice.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })}
-                    </p>
                   </div>
                 </div>
                 <div className="mt-1.5 pt-1.5 border-t border-white/[0.06] flex justify-between text-[10px] font-mono text-ink-400">
@@ -3160,7 +3136,7 @@ export default function App() {
               ref={jupiterChipRef}
               className={`kpi-chip relative group cursor-pointer select-none min-w-[110px] ${jupiterOpen ? 'border-accent/40' : ''}`}
               onClick={() => setJupiterOpen((open) => !open)}
-              title="Jupiter API 순자산은 Exposed와 시나리오에 포함됩니다. 별도 JLP는 포지션이라 순자산에서 제외합니다."
+              title="Jupiter API 순자산은 Exposed와 시나리오에 한 번만 포함됩니다. JLP도 이 순자산 안에 있습니다."
             >
               <span className="metric-label">Jupiter</span>
               {jupiterPortfolio ? (
@@ -3280,7 +3256,7 @@ export default function App() {
                   </span>
                 </div>
                 <p className="mt-1 text-[9px] text-ink-600 leading-snug">
-                  솔라나 순자산은 Exposed와 시나리오에 포함됩니다. 별도 JLP는 포지션이라 순자산에서 뺍니다. 스테이블은 고정, 그 외·대출은 Δ%로 재평가합니다.
+                  솔라나 순자산은 Exposed와 시나리오에 한 번만 포함됩니다. JLP도 이 안에 있어 따로 더하지 않습니다. 스테이블은 고정, 그 외·대출은 Δ%로 재평가합니다.
                 </p>
                 {jupiterError && (
                   <p className="mt-1 text-[9px] text-danger leading-snug">{jupiterError}</p>
@@ -4464,7 +4440,7 @@ export default function App() {
                 {scenarioExcludedEtf.length > 0 ? ` · 이번 제외: ${scenarioExcludedEtf.join(', ')}` : ''}
               </li>
               <li>비스테이블 담보(Jupiter 포함)는 기존처럼 Δ%를 반영</li>
-              <li>순자산: (USD-M + Spot·Funding·Earn + Jupiter API 순자산) + 선물 uPnL. 별도 JLP 포지션은 제외</li>
+              <li>순자산: (USD-M + Spot·Funding·Earn + Jupiter API 순자산) + 선물 uPnL. JLP는 Jupiter 순자산에 포함되며 따로 더하지 않음</li>
               <li>Cushion: (순자산 − 유지증거금) ÷ |순노출| · 청산 시 0%</li>
               <li>청산(포트폴리오 관점): 순자산 ≤ 유지증거금 또는 M.Ratio ≥ 100%</li>
               <li>
