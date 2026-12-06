@@ -966,12 +966,10 @@ export default function App() {
     let extraStable = 0;
     let extraVolatile = 0;
     const extraByWallet: Array<{ name: string; stable: number; volatile: number }> = [];
-    const coveredExtraNames = new Set<string>();
 
     if (allWalletsDetails?.sections?.length) {
       for (const sec of allWalletsDetails.sections) {
         if (isFuturesWalletName(sec.name)) continue;
-        coveredExtraNames.add(sec.name.toLowerCase());
         let s = 0;
         let v = 0;
         for (const a of sec.assets || []) {
@@ -981,43 +979,16 @@ export default function App() {
           if (STABLE_ASSETS.has(sym)) {
             s += usdt;
             stableSet.add(sym);
+          } else if (GOLD_TOKEN_BASES.has(sym) || ETF_FALLBACK_BASES.has(sym)) {
+            // 금·ETF 토큰은 코인 노출에서 뺀다.
           } else {
             v += usdt;
             volatileSet.add(sym);
           }
         }
-        // 자산 행이 비어도 섹션 usdt가 있으면 변동으로 보수 반영
-        if (s + v < 1e-6 && Math.abs(sec.usdt || 0) > 0.01) {
-          v += Number(sec.usdt) || 0;
-        }
         extraStable += s;
         extraVolatile += v;
         if (s + v > 0.01) extraByWallet.push({ name: sec.name, stable: s, volatile: v });
-      }
-    }
-
-    // 상세에 없는 지갑(Options 등)은 overview 총액만 변동자산으로 추가
-    if (allWalletsOverview?.wallets?.length) {
-      for (const w of allWalletsOverview.wallets) {
-        if (isFuturesWalletName(w.name)) continue;
-        const key = w.name.toLowerCase();
-        if ([...coveredExtraNames].some((c) => key.includes(c) || c.includes(key))) continue;
-        // Spot/Funding/Earn 이름은 상세가 있으면 스킵됨
-        if (/spot|funding|earn|savings|flexible|locked/i.test(w.name) && coveredExtraNames.size > 0) {
-          const matched = [...coveredExtraNames].some((c) =>
-            /spot|funding|earn/.test(c) && new RegExp(c.split(/\s+/)[0], 'i').test(w.name)
-          );
-          if (matched) continue;
-        }
-        const bal = Number(w.balanceUsdt) || 0;
-        if (Math.abs(bal) < 0.01) continue;
-        // 이미 동명/유사 섹션이 있으면 스킵
-        if (extraByWallet.some((e) => e.name.toLowerCase() === key)) continue;
-        if (/spot|funding|earn/i.test(w.name) && extraByWallet.some((e) => /spot|funding|earn/i.test(e.name))) {
-          continue;
-        }
-        extraVolatile += bal;
-        extraByWallet.push({ name: w.name, stable: 0, volatile: bal });
       }
     }
 
@@ -1040,6 +1011,8 @@ export default function App() {
           if (STABLE_ASSETS.has(sym)) {
             jupiterStable += usd;
             stableSet.add(sym);
+          } else if (GOLD_TOKEN_BASES.has(sym) || ETF_FALLBACK_BASES.has(sym)) {
+            // 금·ETF 토큰은 코인 노출에서 뺀다.
           } else {
             jupiterVolatile += usd;
             volatileSet.add(sym);
@@ -1071,7 +1044,7 @@ export default function App() {
       jupiterVolatile,
       jupiterBorrow,
     };
-  }, [accountInfo, allWalletsDetails, allWalletsOverview, jupiterPortfolio]);
+  }, [accountInfo, allWalletsDetails, jupiterPortfolio]);
 
   useEffect(() => {
     if (!walletAssetsOpen) return;
@@ -1389,10 +1362,14 @@ export default function App() {
     };
     if (!accountInfo || !accountInfo.assets) return empty;
 
+    const isShockCoin = (asset: string) =>
+      !GOLD_TOKEN_BASES.has(asset) && !ETF_FALLBACK_BASES.has(asset);
     const markedFutures = walletCollateralRows
-      .filter((row) => !row.stable && Number.isFinite(row.usdt))
+      .filter((row) => !row.stable && isShockCoin(row.asset) && Number.isFinite(row.usdt))
       .reduce((sum, row) => sum + row.usdt, 0);
-    const hasMarkedFuturesCoin = walletCollateralRows.some((row) => !row.stable && Math.abs(row.usdt) >= 1);
+    const hasMarkedFuturesCoin = walletCollateralRows.some(
+      (row) => !row.stable && isShockCoin(row.asset) && Math.abs(row.usdt) >= 1
+    );
     const futuresCoin = hasMarkedFuturesCoin ? markedFutures : scenarioCollateral.futuresVolatile;
     const binanceCoin = futuresCoin + scenarioCollateral.extraVolatile;
     const jupiterCoin = scenarioCollateral.jupiterVolatile;
@@ -2038,8 +2015,9 @@ export default function App() {
         }
         setFundingRates(fundingMap);
 
-        // 전체 지갑 총액만 드물게 갱신 (상세는 클릭 시에만 — IP 제한 완화)
+        // 총액과 코인/스테이블 분해. 상세는 3분 간격이라 매 틱 REST가 아니다.
         void fetchAllWalletsOverview({ force: false });
+        void fetchAllWalletsDetails({ force: false });
         void fetchTrades24h({ force: false });
 
         // Calculate Totals for History
@@ -2455,17 +2433,29 @@ export default function App() {
   const longExposure = longExposureRows.reduce((acc, row) => acc + row.usd, 0);
   const shortExposure = shortExposureRows.reduce((acc, row) => acc + row.usd, 0);
   const netExposure = longExposure + shortExposure;
-  // Exposed = 롱−숏 순포지션 + 전체 지갑(USDT) + Jupiter 순자산(USD).
-  // 포지션은 절대값을 더하지 않는다. JLP는 Jupiter 순자산에 이미 있으므로 따로 더하지 않는다.
-  // overview에 USD-M이 이미 포함되어 중복 없음. overview 없으면 USD-M wallet만 fallback.
-  const allWalletsUsdtForExposed =
-    allWalletsOverview && Number.isFinite(allWalletsOverview.totalUsdt)
-      ? allWalletsOverview.totalUsdt
-      : parseFloat(accountBalance) || 0;
-  const jupiterUsdForExposed =
-    jupiterPortfolio && Number.isFinite(jupiterPortfolio.totalUsd) ? jupiterPortfolio.totalUsd : 0;
-  const totalValuationPlusWallet =
-    netExposure + allWalletsUsdtForExposed + jupiterUsdForExposed;
+  // Exposed = 시나리오 기준 노출. 스테이블·ETF·금을 빼고, 코인 시가 + Jupiter 코인 + 코인 선물 마크.
+  const totalValuationPlusWallet = scenarioView.baseExposure;
+  const exposedBinanceRows = [
+    ...walletCollateralRows
+      .filter((row) => !row.stable && !GOLD_TOKEN_BASES.has(row.asset) && !ETF_FALLBACK_BASES.has(row.asset) && Math.abs(row.usdt) >= 1)
+      .map((row) => ({ key: `fut-${row.asset}`, name: row.asset, usd: row.usdt })),
+    ...scenarioCollateral.extraByWallet
+      .filter((row) => row.name !== 'Jupiter' && Math.abs(row.volatile) >= 1)
+      .map((row) => ({ key: `ex-${row.name}`, name: row.name, usd: row.volatile })),
+  ];
+  const exposedJupiterRows: Array<{ key: string; name: string; usd: number }> = [];
+  if (jupiterPortfolio?.groups?.length) {
+    const jupStable = new Set(['USDT', 'USDC', 'BUSD', 'FDUSD', 'BFUSD', 'TUSD', 'USD1', 'DAI', 'USDP']);
+    for (const group of jupiterPortfolio.groups) {
+      for (const row of group.rows) {
+        const sym = String(row.symbol || '').toUpperCase();
+        if (!sym || row.side === 'borrow' || jupStable.has(sym) || GOLD_TOKEN_BASES.has(sym) || ETF_FALLBACK_BASES.has(sym)) continue;
+        if (Math.abs(row.usd) < 1) continue;
+        exposedJupiterRows.push({ key: `${group.id}:${row.side}:${sym}`, name: sym, usd: row.usd });
+      }
+    }
+  }
+  const exposedCoinRows = positionExposureRows.filter((row) => !isEtfLikePosition(row.symbol, tradfiSymbols));
   const headerQuoteSymbols = useMemo(() => {
     return positions
       .map((p) => ({
@@ -3130,7 +3120,12 @@ export default function App() {
               title={exposedOpen ? '클릭하면 닫기' : '클릭하면 전체노출 내역'}
             >
               <span className="metric-label">Exposed</span>
-              <KpiDualMoney usd={totalValuationPlusWallet} rate={usdKrwRate} />
+              <KpiDualMoney
+                usd={totalValuationPlusWallet}
+                rate={usdKrwRate}
+                signed
+                valueClassName={totalValuationPlusWallet < -0.5 ? 'text-danger' : 'text-white'}
+              />
               <div
                 className={`absolute left-0 top-full z-[60] mt-1.5 w-[min(380px,calc(100vw-2rem))] rounded-xl border border-white/10 bg-ink-950/95 p-2.5 shadow-2xl shadow-black/50 backdrop-blur-md ${
                   exposedOpen ? 'block pointer-events-auto' : 'hidden pointer-events-none'
@@ -3161,19 +3156,19 @@ export default function App() {
                       className="w-full flex items-center justify-between gap-2 px-2 py-1.5 text-[11px] font-mono hover:bg-white/[0.03]"
                       onClick={() => setExpandedExposedSection((cur) => (cur === 'position' ? null : 'position'))}
                     >
-                      <span className="text-ink-300">포지션 순노출</span>
-                      <span className={`tabular-nums ${netExposure < 0 ? 'text-danger' : 'text-accent'}`}>{formatSignedUsd(netExposure)}</span>
+                      <span className="text-ink-300">코인 포지션</span>
+                      <span className={`tabular-nums ${scenarioView.coinPosition < 0 ? 'text-danger' : 'text-accent'}`}>{formatSignedUsd(scenarioView.coinPosition)}</span>
                     </button>
                     {expandedExposedSection === 'position' && (
                       <ul className="px-2 pb-1.5 space-y-0.5 border-t border-white/[0.04]">
-                        {positionExposureRows.slice(0, 40).map((row) => (
+                        {exposedCoinRows.slice(0, 40).map((row) => (
                           <li key={row.key} className="flex justify-between gap-2 text-[10px] font-mono py-0.5">
                             <span className="text-ink-400">{row.symbol} {row.side === 'SHORT' ? '숏' : '롱'}</span>
                             <span className={`tabular-nums ${row.usd < 0 ? 'text-danger' : 'text-white'}`}>{formatSignedUsd(row.usd)}</span>
                           </li>
                         ))}
-                        {positionExposureRows.length === 0 && (
-                          <li className="text-[10px] text-ink-600 py-1">포지션 없음</li>
+                        {exposedCoinRows.length === 0 && (
+                          <li className="text-[10px] text-ink-600 py-1">코인 포지션 없음</li>
                         )}
                       </ul>
                     )}
@@ -3184,21 +3179,19 @@ export default function App() {
                       className="w-full flex items-center justify-between gap-2 px-2 py-1.5 text-[11px] font-mono hover:bg-white/[0.03]"
                       onClick={() => setExpandedExposedSection((cur) => (cur === 'wallets' ? null : 'wallets'))}
                     >
-                      <span className="text-ink-300">전체 지갑{allWalletsOverview ? '' : ' (USD-M)'}</span>
-                      <span className="text-accent tabular-nums">${formatUsdCompact(allWalletsUsdtForExposed)}</span>
+                      <span className="text-ink-300">바이낸스 코인</span>
+                      <span className={`tabular-nums ${scenarioView.binanceCoin < 0 ? 'text-danger' : 'text-accent'}`}>{formatSignedUsd(scenarioView.binanceCoin)}</span>
                     </button>
                     {expandedExposedSection === 'wallets' && (
                       <ul className="px-2 pb-1.5 space-y-0.5 border-t border-white/[0.04]">
-                        {(allWalletsOverview?.wallets || [])
-                          .filter((w) => Math.abs(w.balanceUsdt) > 0.01)
-                          .map((w) => (
-                            <li key={w.name} className="flex justify-between gap-2 text-[10px] font-mono py-0.5">
-                              <span className="text-ink-400 truncate">{w.name}</span>
-                              <span className="text-white tabular-nums">${formatUsdCompact(w.balanceUsdt)}</span>
-                            </li>
-                          ))}
-                        {!allWalletsOverview && (
-                          <li className="text-[10px] text-ink-600 py-1">USD-M 담보만 반영 중</li>
+                        {exposedBinanceRows.map((row) => (
+                          <li key={row.key} className="flex justify-between gap-2 text-[10px] font-mono py-0.5">
+                            <span className="text-ink-400 truncate">{row.name}</span>
+                            <span className={`tabular-nums ${row.usd < 0 ? 'text-danger' : 'text-white'}`}>{formatSignedUsd(row.usd)}</span>
+                          </li>
+                        ))}
+                        {exposedBinanceRows.length === 0 && (
+                          <li className="text-[10px] text-ink-600 py-1">코인 잔고 없음</li>
                         )}
                       </ul>
                     )}
@@ -3209,19 +3202,22 @@ export default function App() {
                       className="w-full flex items-center justify-between gap-2 px-2 py-1.5 text-[11px] font-mono hover:bg-white/[0.03]"
                       onClick={() => setExpandedExposedSection((cur) => (cur === 'jupiter' ? null : 'jupiter'))}
                     >
-                      <span className="text-ink-300">Jupiter</span>
-                      <span className="text-accent tabular-nums">${formatUsdCompact(jupiterUsdForExposed)}</span>
+                      <span className="text-ink-300">Jupiter 코인</span>
+                      <span className={`tabular-nums ${scenarioView.jupiterCoin < 0 ? 'text-danger' : 'text-accent'}`}>{formatSignedUsd(scenarioView.jupiterCoin)}</span>
                     </button>
                     {expandedExposedSection === 'jupiter' && (
                       <ul className="px-2 pb-1.5 space-y-0.5 border-t border-white/[0.04]">
-                        {(jupiterPortfolio?.groups || []).map((group) => (
-                          <li key={group.id} className="flex justify-between gap-2 text-[10px] font-mono py-0.5">
-                            <span className="text-ink-400">{group.name}</span>
-                            <span className="text-white tabular-nums">${formatUsdCompact(group.usd)}</span>
+                        {exposedJupiterRows.map((row) => (
+                          <li key={row.key} className="flex justify-between gap-2 text-[10px] font-mono py-0.5">
+                            <span className="text-ink-400">{row.name}</span>
+                            <span className={`tabular-nums ${row.usd < 0 ? 'text-danger' : 'text-white'}`}>{formatSignedUsd(row.usd)}</span>
                           </li>
                         ))}
                         {!jupiterPortfolio && (
                           <li className="text-[10px] text-ink-600 py-1">불러오는 중…</li>
+                        )}
+                        {jupiterPortfolio && exposedJupiterRows.length === 0 && (
+                          <li className="text-[10px] text-ink-600 py-1">코인 없음</li>
                         )}
                       </ul>
                     )}
@@ -3229,8 +3225,11 @@ export default function App() {
                 </div>
                 <div className="mt-1.5 pt-1.5 border-t border-white/[0.06] flex justify-between text-[10px] font-mono text-ink-400">
                   <span>합계</span>
-                  <span className="text-white tabular-nums">${formatUsdCompact(totalValuationPlusWallet)}</span>
+                  <span className="text-white tabular-nums">{formatSignedUsd(totalValuationPlusWallet)}</span>
                 </div>
+                <p className="mt-1 text-[9px] text-ink-600 leading-snug">
+                  시나리오 기준 노출과 같음. 스테이블·ETF·주식·금은 빠지고, 미실현은 포지션 마크에 포함.
+                </p>
               </div>
             </div>
             <div className="kpi-chip">
@@ -3511,7 +3510,7 @@ export default function App() {
                   </span>
                 </div>
                 <p className="mt-1 text-[9px] text-ink-600 leading-snug">
-                  솔라나 순자산은 Exposed와 시나리오에 한 번만 포함됩니다. JLP도 이 안에 있어 따로 더하지 않습니다. 스테이블은 고정, 그 외·대출은 Δ%로 재평가합니다.
+                  이 금액은 Jupiter 순자산입니다. Exposed와 시나리오 노출은 여기서 스테이블과 대출을 뺀 코인만 씁니다.
                 </p>
                 {jupiterError && (
                   <p className="mt-1 text-[9px] text-danger leading-snug">{jupiterError}</p>
