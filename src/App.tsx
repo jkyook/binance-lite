@@ -4792,8 +4792,8 @@ export default function App() {
                     const btc = typeof raw === 'number' ? raw : parseFloat(String(raw ?? ''));
                     if (liqPct == null || !(btc > 0)) return null;
                     const at = btc * (1 + liqPct / 100);
-                    const text = formatTickerPrice(at);
-                    if (!text) return null;
+                    if (!(at > 0)) return null;
+                    const text = Math.trunc(at).toLocaleString('en-US');
                     return <span className="ml-1.5 text-ink-300">BTC ${text}</span>;
                   })()}
                 </div>
