@@ -3726,7 +3726,7 @@ export default function App() {
             <div ref={marketBoardRef} className="relative">
               <button
                 type="button"
-                className={`kpi-chip items-center justify-center min-w-[88px] cursor-pointer select-none ${marketBoardOpen ? 'border-accent/40' : ''}`}
+                className={`kpi-chip market-board-btn items-center justify-center cursor-pointer select-none ${marketBoardOpen ? 'border-accent/40' : ''}`}
                 onClick={() => {
                   setMarketBoardOpen((o) => {
                     const next = !o;

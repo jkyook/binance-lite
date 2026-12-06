@@ -48,6 +48,15 @@ body {
 .kpi-chip > .metric-label {
   font-size: 11.5px;
 }
+.market-board-btn {
+  min-width: 132px;
+  padding: 0.7rem 1.15rem;
+}
+.market-board-btn > .metric-label {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+}
 
 .seg-btn {
   @apply text-[10px] px-2.5 py-1 rounded-lg border font-semibold tracking-wide transition-all;
