@@ -1025,45 +1025,50 @@ export default function App() {
 
     let jupiterStable = 0;
     let jupiterVolatile = 0;
+    let jupiterBorrow = 0;
     if (jupiterPortfolio?.groups?.length) {
       for (const group of jupiterPortfolio.groups) {
         for (const row of group.rows) {
           const sym = String(row.symbol || '').toUpperCase();
           const usd = Number(row.usd) || 0;
           if (!sym || Math.abs(usd) < 0.01) continue;
-          const signed = row.side === 'borrow' ? -usd : usd;
+          if (row.side === 'borrow') {
+            jupiterBorrow -= Math.abs(usd);
+            continue;
+          }
           if (STABLE_ASSETS.has(sym)) {
-            jupiterStable += signed;
-            stableSet.add(row.side === 'borrow' ? `${sym}대출` : sym);
+            jupiterStable += usd;
+            stableSet.add(sym);
           } else {
-            jupiterVolatile += signed;
-            volatileSet.add(row.side === 'borrow' ? `${sym}대출` : sym);
+            jupiterVolatile += usd;
+            volatileSet.add(sym);
           }
         }
       }
     }
-    // JLP는 Jupiter API 순자산에 들어 있다. Exposed에 같은 수량을 다시 더하지 않는다.
-    if (Math.abs(jupiterStable) + Math.abs(jupiterVolatile) > 0.01) {
-      extraByWallet.push({ name: 'Jupiter', stable: jupiterStable, volatile: jupiterVolatile });
+    // JLP는 Jupiter API 순자산에 들어 있다. 대출은 기준 노출(가격 충격)에서 빼고 순자산에만 둔다.
+    if (Math.abs(jupiterStable) + Math.abs(jupiterVolatile) + Math.abs(jupiterBorrow) > 0.01) {
+      extraByWallet.push({ name: 'Jupiter', stable: jupiterStable + jupiterBorrow, volatile: jupiterVolatile });
     }
 
     return {
       stableUsdt: stableUsdt + jupiterStable,
       volatileUsdt: volatileUsdt + jupiterVolatile,
-      totalWallet: stableUsdt + volatileUsdt + jupiterStable + jupiterVolatile,
+      totalWallet: stableUsdt + volatileUsdt + jupiterStable + jupiterVolatile + jupiterBorrow,
       futuresWallet,
       futuresStable,
       futuresVolatile,
       extraStable,
       extraVolatile,
-      extraWallet: extraStable + extraVolatile + jupiterStable + jupiterVolatile,
+      extraWallet: extraStable + extraVolatile + jupiterStable + jupiterVolatile + jupiterBorrow,
       extraByWallet,
       stableAssets: Array.from(stableSet),
       volatileAssets: Array.from(volatileSet),
-      includesOtherWallets: extraStable + extraVolatile + Math.abs(jupiterStable) + Math.abs(jupiterVolatile) > 0.01,
-      jupiterUsd: jupiterStable + jupiterVolatile,
+      includesOtherWallets: extraStable + extraVolatile + Math.abs(jupiterStable) + Math.abs(jupiterVolatile) + Math.abs(jupiterBorrow) > 0.01,
+      jupiterUsd: jupiterStable + jupiterVolatile + jupiterBorrow,
       jupiterStable,
       jupiterVolatile,
+      jupiterBorrow,
     };
   }, [accountInfo, allWalletsDetails, allWalletsOverview, jupiterPortfolio]);
 
@@ -1400,7 +1405,8 @@ export default function App() {
       scenarioCollateral.extraStable +
       scenarioCollateral.extraVolatile +
       scenarioCollateral.jupiterStable +
-      scenarioCollateral.jupiterVolatile;
+      scenarioCollateral.jupiterVolatile +
+      scenarioCollateral.jupiterBorrow;
 
     const evalAt = (pct: number) => {
       const change = pct / 100;
@@ -4773,7 +4779,7 @@ export default function App() {
             </div>
             <ul className="mt-3 text-[10px] text-ink-400 space-y-1 leading-relaxed">
               <li>
-                기준 노출 = 바이낸스·Jupiter 지갑의 비스테이블 코인 + 코인 선물 마크평가. 미실현은 그 마크평가 안에 있음. 스테이블·ETF·주식·금토큰은 빠짐
+                기준 노출 = 바이낸스·Jupiter 지갑의 비스테이블 코인 + 코인 선물 마크평가. 미실현은 그 마크평가 안에 있음. 스테이블·ETF·주식·금토큰과 Jupiter 대출은 빠짐
                 {scenarioExcludedEtf.length > 0 ? ` · 이번 제외: ${scenarioExcludedEtf.join(', ')}` : ''}
               </li>
               <li>Δ%는 기준 노출에만 적용. ETF·주식·원자재와 금토큰은 현재 마크와 유지증거금을 유지</li>
