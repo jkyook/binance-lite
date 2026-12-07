@@ -548,11 +548,11 @@ const KpiDualMoney = ({
   const sign = signed && n >= 0 ? '+' : '';
   return (
     <div className="flex flex-col gap-0.5 leading-tight">
-      <span className={`text-[16.1px] font-mono tabular-nums ${valueClassName}`}>
+      <span className={`text-[13.5px] font-mono tabular-nums ${valueClassName}`}>
         {sign}${formatUsdCompact(n)}
       </span>
       {rate != null && Number.isFinite(rate) ? (
-        <span className={`text-[11.5px] font-mono tabular-nums text-ink-400 ${signed ? (n >= 0 ? 'text-ok/70' : 'text-danger/70') : ''}`}>
+        <span className={`text-[10px] font-mono tabular-nums text-ink-400 ${signed ? (n >= 0 ? 'text-ok/70' : 'text-danger/70') : ''}`}>
           {sign}₩{formatUsdCompact(n * rate)}
         </span>
       ) : null}
@@ -605,6 +605,8 @@ export default function App() {
   const [allWalletsLoading, setAllWalletsLoading] = useState(false);
   const [allWalletsError, setAllWalletsError] = useState<string | null>(null);
   const [expandedWalletSection, setExpandedWalletSection] = useState<string | null>(null);
+  const [cashOpen, setCashOpen] = useState(false);
+  const cashChipRef = useRef<HTMLDivElement | null>(null);
   const [exposedOpen, setExposedOpen] = useState(false);
   const exposedChipRef = useRef<HTMLDivElement | null>(null);
   const [expandedExposedSection, setExpandedExposedSection] = useState<string | null>(null);
@@ -1261,6 +1263,15 @@ export default function App() {
     document.addEventListener('mousedown', onDoc);
     return () => document.removeEventListener('mousedown', onDoc);
   }, [exposedOpen]);
+
+  useEffect(() => {
+    if (!cashOpen) return;
+    const onDoc = (e: MouseEvent) => {
+      if (!cashChipRef.current?.contains(e.target as Node)) setCashOpen(false);
+    };
+    document.addEventListener('mousedown', onDoc);
+    return () => document.removeEventListener('mousedown', onDoc);
+  }, [cashOpen]);
 
   // Wallet 호버/클릭용 담보 자산 내역 (수량 + USDT 평가액)
   // 주의: multi-asset에서 BTC/ETH 등의 marginBalance·walletBalance는 코인 수량이지 USDT가 아님
@@ -3112,7 +3123,50 @@ export default function App() {
             </div>
           </div>
 
-          <div className="px-4 lg:px-6 pb-3 flex flex-nowrap items-stretch gap-1.5 overflow-visible">
+          <div className="kpi-row px-4 lg:px-6 pb-3 flex flex-nowrap items-stretch overflow-visible">
+            <div
+              ref={cashChipRef}
+              className={`kpi-chip relative cursor-pointer select-none ${cashOpen ? 'border-accent/40' : ''}`}
+              onClick={() => setCashOpen((open) => !open)}
+              title={cashOpen ? '클릭하면 닫기' : 'Binance 지갑 + Jupiter'}
+            >
+              <span className="metric-label">현잔고</span>
+              <KpiDualMoney usd={scenarioView.balance0} rate={usdKrwRate} valueClassName="text-accent" />
+              <div
+                className={`absolute left-0 top-full z-[60] mt-1.5 w-[240px] rounded-xl border border-white/10 bg-ink-950/95 p-2.5 shadow-2xl shadow-black/50 backdrop-blur-md ${
+                  cashOpen ? 'block pointer-events-auto' : 'hidden pointer-events-none'
+                }`}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-ink-400">현잔고</span>
+                  <button
+                    type="button"
+                    className="text-[10px] text-ink-500 hover:text-white"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setCashOpen(false);
+                    }}
+                  >
+                    닫기
+                  </button>
+                </div>
+                <div className="space-y-1 text-[11px] font-mono">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-ink-400">Binance</span>
+                    <span className="text-white tabular-nums">${formatUsdCompact(allWalletsOverview?.totalUsdt ?? 0)}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-ink-400">Jupiter</span>
+                    <span className="text-white tabular-nums">${formatUsdCompact(jupiterPortfolio?.totalUsd ?? 0)}</span>
+                  </div>
+                  <div className="flex justify-between gap-2 border-t border-white/[0.06] pt-1">
+                    <span className="text-ink-300">합계</span>
+                    <span className="text-accent tabular-nums">${formatUsdCompact(scenarioView.balance0)}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
             <div
               ref={exposedChipRef}
               className={`kpi-chip relative cursor-pointer select-none ${exposedOpen ? 'border-accent/40' : ''}`}
@@ -3243,7 +3297,7 @@ export default function App() {
             </div>
             <div
               ref={allWalletsChipRef}
-              className={`kpi-chip relative group cursor-pointer select-none min-w-[110px] ${allWalletsOpen ? 'border-accent/40' : ''}`}
+              className={`kpi-chip relative group cursor-pointer select-none ${allWalletsOpen ? 'border-accent/40' : ''}`}
               onClick={() => {
                 setAllWalletsOpen((o) => {
                   const next = !o;
@@ -3255,13 +3309,13 @@ export default function App() {
                   return next;
                 });
               }}
-              title={allWalletsOpen ? '클릭하면 닫기' : 'Spot·Earn·Funding 등 전체 지갑'}
+              title={allWalletsOpen ? '클릭하면 닫기' : 'Binance 지갑. Spot·Earn·Funding·선물'}
             >
-              <span className="metric-label">All Wallets</span>
+              <span className="metric-label">Binance</span>
               {allWalletsOverview ? (
                 <KpiDualMoney usd={allWalletsOverview.totalUsdt} rate={usdKrwRate} />
               ) : (
-                <span className="text-[16.1px] font-mono text-white tabular-nums">
+                <span className="text-[13.5px] font-mono text-white tabular-nums">
                   {allWalletsError ? '—' : '…'}
                 </span>
               )}
@@ -3273,7 +3327,7 @@ export default function App() {
               >
                 <div className="mb-1.5 flex items-center justify-between gap-2">
                   <span className="text-[10px] font-semibold uppercase tracking-wider text-ink-400">
-                    전체 지갑 (USDT)
+                    Binance (USDT)
                   </span>
                   <div className="flex items-center gap-2">
                     <button
@@ -3388,7 +3442,7 @@ export default function App() {
             </div>
             <div
               ref={jupiterChipRef}
-              className={`kpi-chip relative group cursor-pointer select-none min-w-[110px] ${jupiterOpen ? 'border-accent/40' : ''}`}
+              className={`kpi-chip relative group cursor-pointer select-none ${jupiterOpen ? 'border-accent/40' : ''}`}
               onClick={() => setJupiterOpen((open) => !open)}
               title="Jupiter API 순자산은 Exposed와 시나리오에 한 번만 포함됩니다. JLP도 이 순자산 안에 있습니다."
             >
@@ -3396,7 +3450,7 @@ export default function App() {
               {jupiterPortfolio ? (
                 <KpiDualMoney usd={jupiterPortfolio.totalUsd} rate={usdKrwRate} />
               ) : (
-                <span className="text-[16.1px] font-mono text-white tabular-nums">
+                <span className="text-[13.5px] font-mono text-white tabular-nums">
                   {jupiterError ? '—' : '…'}
                 </span>
               )}
@@ -3694,11 +3748,11 @@ export default function App() {
             </div>
             <div className="kpi-chip hidden sm:flex">
               <span className="metric-label">Pos / Ord</span>
-              <span className="text-[16.1px] font-mono text-white tabular-nums">{positions.length} / {openOrders.length}</span>
+              <span className="text-[13.5px] font-mono text-white tabular-nums">{positions.length} / {openOrders.length}</span>
             </div>
             <div
               ref={trades24hChipRef}
-              className={`kpi-chip relative group cursor-pointer select-none min-w-[118px] ${trades24hOpen ? 'border-accent/40' : ''}`}
+              className={`kpi-chip relative group cursor-pointer select-none ${trades24hOpen ? 'border-accent/40' : ''}`}
               onClick={() => {
                 setTrades24hOpen((o) => {
                   const next = !o;
@@ -3710,7 +3764,7 @@ export default function App() {
             >
               <span className="metric-label">24h 매수 / 매도</span>
               {trades24h ? (
-                <span className="text-sm font-mono tabular-nums leading-tight">
+                <span className="text-[12px] font-mono tabular-nums leading-tight whitespace-nowrap">
                   <span className="text-ok">${formatUsdCompact(trades24h.buyUsd)}</span>
                   <span className="text-ink-600"> / </span>
                   <span className="text-danger">${formatUsdCompact(trades24h.sellUsd)}</span>
@@ -4849,7 +4903,7 @@ export default function App() {
                 기준 노출 = 바이낸스·Jupiter 지갑의 비스테이블 코인 + 코인 선물 마크평가. 미실현은 그 마크평가 안에 있음. 스테이블·ETF·주식·금토큰과 Jupiter 대출은 빠짐
                 {scenarioExcludedEtf.length > 0 ? ` · 이번 제외: ${scenarioExcludedEtf.join(', ')}` : ''}
               </li>
-              <li>표시 잔액은 All Wallets + Jupiter다. 가격이 움직이면 이 금액에 코인 기준 노출 × Δ만 더한다. Cushion·청산은 코인 담보 할인이 들어간 마진잔고로 계산한다</li>
+              <li>표시 잔액은 Binance + Jupiter다. 가격이 움직이면 이 금액에 코인 기준 노출 × Δ만 더한다. Cushion·청산은 코인 담보 할인이 들어간 마진잔고로 계산한다</li>
               <li>ETF·주식·원자재와 금토큰, 스테이블은 그 Δ에 들어가지 않는다</li>
               <li>Cushion: (마진잔고 − 유지증거금) ÷ |기준 노출| · 청산 시 0%</li>
               <li>청산까지 하락: 코인 가격이 그만큼 내리면 순자산이 유지증거금 이하가 되는 지점. 0.5% 간격, −95%까지</li>
