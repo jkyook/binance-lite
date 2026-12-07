@@ -3175,10 +3175,9 @@ export default function App() {
             >
               <span className="metric-label">Exposed</span>
               <KpiDualMoney
-                usd={totalValuationPlusWallet}
+                usd={Math.abs(totalValuationPlusWallet)}
                 rate={usdKrwRate}
-                signed
-                valueClassName={totalValuationPlusWallet < -0.5 ? 'text-danger' : 'text-white'}
+                valueClassName={totalValuationPlusWallet < -0.5 ? 'text-danger' : totalValuationPlusWallet > 0.5 ? 'text-ok' : 'text-white'}
               />
               <div
                 className={`absolute left-0 top-full z-[60] mt-1.5 w-[min(380px,calc(100vw-2rem))] rounded-xl border border-white/10 bg-ink-950/95 p-2.5 shadow-2xl shadow-black/50 backdrop-blur-md ${
@@ -3579,9 +3578,8 @@ export default function App() {
             >
               <span className="metric-label">Position</span>
               <KpiDualMoney
-                usd={netExposure}
+                usd={Math.abs(netExposure)}
                 rate={usdKrwRate}
-                signed
                 valueClassName={netExposure > 0.5 ? 'text-ok' : netExposure < -0.5 ? 'text-danger' : 'text-white'}
               />
               <div
