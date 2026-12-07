@@ -548,11 +548,11 @@ const KpiDualMoney = ({
   const sign = signed && n >= 0 ? '+' : '';
   return (
     <div className="flex flex-col gap-0.5 leading-tight">
-      <span className={`text-[13.5px] font-mono tabular-nums ${valueClassName}`}>
+      <span className={`text-[16px] font-mono tabular-nums ${valueClassName}`}>
         {sign}${formatUsdCompact(n)}
       </span>
       {rate != null && Number.isFinite(rate) ? (
-        <span className={`text-[10px] font-mono tabular-nums text-ink-400 ${signed ? (n >= 0 ? 'text-ok/70' : 'text-danger/70') : ''}`}>
+        <span className={`text-[11px] font-mono tabular-nums text-ink-400 ${signed ? (n >= 0 ? 'text-ok/70' : 'text-danger/70') : ''}`}>
           {sign}₩{formatUsdCompact(n * rate)}
         </span>
       ) : null}
@@ -3315,7 +3315,7 @@ export default function App() {
               {allWalletsOverview ? (
                 <KpiDualMoney usd={allWalletsOverview.totalUsdt} rate={usdKrwRate} />
               ) : (
-                <span className="text-[13.5px] font-mono text-white tabular-nums">
+                <span className="text-[16px] font-mono text-white tabular-nums">
                   {allWalletsError ? '—' : '…'}
                 </span>
               )}
@@ -3450,7 +3450,7 @@ export default function App() {
               {jupiterPortfolio ? (
                 <KpiDualMoney usd={jupiterPortfolio.totalUsd} rate={usdKrwRate} />
               ) : (
-                <span className="text-[13.5px] font-mono text-white tabular-nums">
+                <span className="text-[16px] font-mono text-white tabular-nums">
                   {jupiterError ? '—' : '…'}
                 </span>
               )}
@@ -3748,7 +3748,7 @@ export default function App() {
             </div>
             <div className="kpi-chip hidden sm:flex">
               <span className="metric-label">Pos / Ord</span>
-              <span className="text-[13.5px] font-mono text-white tabular-nums">{positions.length} / {openOrders.length}</span>
+              <span className="text-[16px] font-mono text-white tabular-nums">{positions.length} / {openOrders.length}</span>
             </div>
             <div
               ref={trades24hChipRef}
@@ -3764,7 +3764,7 @@ export default function App() {
             >
               <span className="metric-label">24h 매수 / 매도</span>
               {trades24h ? (
-                <span className="text-[12px] font-mono tabular-nums leading-tight whitespace-nowrap">
+                <span className="text-[14px] font-mono tabular-nums leading-tight whitespace-nowrap">
                   <span className="text-ok">${formatUsdCompact(trades24h.buyUsd)}</span>
                   <span className="text-ink-600"> / </span>
                   <span className="text-danger">${formatUsdCompact(trades24h.sellUsd)}</span>
@@ -3909,7 +3909,7 @@ export default function App() {
                     : `김프 ${prem >= 0 ? '+' : ''}${(prem * 100).toFixed(2)}%`;
                   return (
                     <span
-                      className={`whitespace-nowrap text-[10px] font-mono tabular-nums leading-none ${
+                      className={`whitespace-nowrap text-[11px] font-mono tabular-nums leading-none ${
                         prem == null ? 'text-ink-500' : prem >= 0 ? 'text-ok' : 'text-danger'
                       }`}
                     >
