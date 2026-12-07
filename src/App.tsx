@@ -3746,7 +3746,7 @@ export default function App() {
             </div>
             <div className="kpi-chip hidden sm:flex">
               <span className="metric-label">Pos / Ord</span>
-              <span className="text-[16px] font-mono text-white tabular-nums">{positions.length} / {openOrders.length}</span>
+              <span className="whitespace-nowrap text-[14px] font-mono text-white tabular-nums">{positions.length} / {openOrders.length}</span>
             </div>
             <div
               ref={trades24hChipRef}
