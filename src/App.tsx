@@ -3123,7 +3123,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="kpi-row px-4 lg:px-6 pb-3 flex flex-nowrap items-stretch overflow-visible">
+          <div className="kpi-row px-4 lg:px-6 pb-3 flex flex-wrap lg:flex-nowrap items-stretch overflow-visible">
             <div
               ref={cashChipRef}
               className={`kpi-chip relative cursor-pointer select-none ${cashOpen ? 'border-accent/40' : ''}`}
