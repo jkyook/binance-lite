@@ -669,6 +669,7 @@ export default function App() {
   const [constituentKlinesLoading, setConstituentKlinesLoading] = useState(false);
   const [constituentChartRange, setConstituentChartRange] = useState<ConstituentChartRange>('6m');
   const [showConstituentOrders, setShowConstituentOrders] = useState(true);
+  const [showConstituentFills, setShowConstituentFills] = useState(false);
   const constituentKlinesRef = useRef(constituentKlines);
   const constituentKlinesAtRef = useRef<Record<string, number>>({});
   const [selectedOpenOrderKey, setSelectedOpenOrderKey] = useState<string | null>(null);
@@ -2813,7 +2814,7 @@ export default function App() {
         acc.push(point.low != null ? point.low : point.price, point.high != null ? point.high : point.price);
         return acc;
       }, [])
-      .concat(fills.map((row) => row.price));
+      .concat(showConstituentFills ? fills.map((row) => row.price) : []);
     if (showConstituentOrders) ys.push(...orders.map((order) => order.price));
     let domain: [number, number] | undefined;
     if (ys.length > 0) {
@@ -2826,7 +2827,7 @@ export default function App() {
       ? [points[0].t, Math.max(points[points.length - 1].t, points[0].t + 1)]
       : undefined;
     return { points, orders, fills, domain, xDomain };
-  }, [constituentSymbol, constituentKlines, constituentChartRange, openOrders, constituentTrades, showConstituentOrders]);
+  }, [constituentSymbol, constituentKlines, constituentChartRange, openOrders, constituentTrades, showConstituentOrders, showConstituentFills]);
 
   const openOrderTotals = useMemo(() => {
     return openOrders.reduce(
@@ -4251,6 +4252,13 @@ export default function App() {
                         >
                           미체결
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowConstituentFills((on) => !on)}
+                          className={`rounded px-1.5 py-0.5 text-[10px] ${showConstituentFills ? 'bg-accent/25 text-white' : 'text-ink-400 hover:text-white'}`}
+                        >
+                          체결내역
+                        </button>
                       </div>
                       <div className="flex flex-wrap justify-end gap-1">
                         {CONSTITUENT_CHART_RANGES.map((range) => {
@@ -4297,7 +4305,7 @@ export default function App() {
                               ) : (
                                 <Line type="monotone" dataKey="price" stroke="#3b82f6" dot={false} strokeWidth={1.5} isAnimationActive={false} />
                               )}
-                              {constituentChart.fills.length > 0 && (
+                              {showConstituentFills && constituentChart.fills.length > 0 && (
                                 <Scatter data={constituentChart.fills} dataKey="price" shape={ConstituentFillArrow} isAnimationActive={false} />
                               )}
                               {showConstituentOrders && constituentChart.orders.map((order) => {
@@ -4335,9 +4343,14 @@ export default function App() {
                           </ResponsiveContainer>
                         </div>
                         <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] text-ink-500">
-                          <span className="text-ok">▲ 롱</span>
-                          <span className="text-danger">▼ 숏</span>
-                          <span>체결은 최근 1주일</span>
+                          {showConstituentFills && (
+                            <>
+                              <span className="text-ok">▲ 롱</span>
+                              <span className="text-danger">▼ 숏</span>
+                              <span>체결은 최근 1주일</span>
+                              {constituentChart.fills.length === 0 && <span>이 구간의 체결이 없습니다.</span>}
+                            </>
+                          )}
                           {showConstituentOrders && constituentChart.orders.length === 0 && (
                             <span>이 종목의 미체결 주문이 없습니다.</span>
                           )}
