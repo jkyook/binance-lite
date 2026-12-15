@@ -564,15 +564,18 @@ function writeSessionCookie(res: express.Response, secure: boolean) {
     `${SESSION_COOKIE}=${value}`,
     "HttpOnly",
     "Path=/",
-    "SameSite=Lax",
+    secure ? "SameSite=None" : "SameSite=Lax",
     `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
   ];
-  if (secure) parts.push("Secure");
+  if (secure) parts.push("Secure", "Partitioned");
   res.setHeader("Set-Cookie", parts.join("; "));
 }
 
 function clearSessionCookie(res: express.Response) {
-  res.setHeader("Set-Cookie", `${SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`);
+  res.setHeader(
+    "Set-Cookie",
+    `${SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=None; Secure; Partitioned; Max-Age=0`
+  );
 }
 
 async function fetchJupiterPortfolio() {
@@ -671,6 +674,13 @@ async function startServer() {
   // Use JSON middleware at the top level
   app.use(express.json());
   app.use(express.urlencoded({ extended: false }));
+  app.use((_req, res, next) => {
+    res.setHeader(
+      "Content-Security-Policy",
+      "frame-ancestors 'self' https://x10-azure.vercel.app"
+    );
+    next();
+  });
 
   const loginSecure = (req: express.Request) =>
     req.secure || String(req.get("x-forwarded-proto") || "").split(",")[0].trim() === "https";
