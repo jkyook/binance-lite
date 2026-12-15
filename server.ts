@@ -674,11 +674,23 @@ async function startServer() {
   // Use JSON middleware at the top level
   app.use(express.json());
   app.use(express.urlencoded({ extended: false }));
-  app.use((_req, res, next) => {
+  const x10Origin = "https://x10-azure.vercel.app";
+  app.use((req, res, next) => {
     res.setHeader(
       "Content-Security-Policy",
       "frame-ancestors 'self' https://x10-azure.vercel.app"
     );
+    if (req.get("origin") === x10Origin) {
+      res.setHeader("Access-Control-Allow-Origin", x10Origin);
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Accept");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      res.setHeader("Vary", "Origin");
+    }
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
     next();
   });
 
@@ -694,6 +706,14 @@ async function startServer() {
   });
 
   app.post("/api/login", (req, res) => {
+    const asJson = String(req.get("accept") || "").includes("application/json");
+    const deny = (status: number, error: string, redirect: string) => {
+      if (asJson) {
+        res.status(status).json({ ok: false, error });
+        return;
+      }
+      res.redirect(303, redirect);
+    };
     if (!ORDER_PIN) {
       res.status(503).json({ error: "ORDER_PIN이 설정되지 않았습니다." });
       return;
@@ -702,7 +722,7 @@ async function startServer() {
     const now = Date.now();
     const attempt = loginFailures.get(ip);
     if (attempt && attempt.lockUntil > now) {
-      res.redirect(303, "/?login=lock");
+      deny(429, "잠시 후 다시 시도해 주세요.", "/?login=lock");
       return;
     }
     const password = String(req.body?.password || "");
@@ -710,11 +730,15 @@ async function startServer() {
       const count = (attempt && attempt.lockUntil <= now ? attempt.count : attempt?.count || 0) + 1;
       const lockUntil = count >= 8 ? now + 15 * 60 * 1000 : 0;
       loginFailures.set(ip, { count: lockUntil ? 0 : count, lockUntil });
-      res.redirect(303, "/?login=fail");
+      deny(401, "비밀번호가 맞지 않습니다.", "/?login=fail");
       return;
     }
     loginFailures.delete(ip);
     writeSessionCookie(res, loginSecure(req));
+    if (asJson) {
+      res.json({ ok: true });
+      return;
+    }
     res.redirect(303, "/");
   });
 
