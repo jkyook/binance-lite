@@ -521,7 +521,10 @@ function hasValidSession(req: express.Request): boolean {
   if (!ORDER_PIN) return false;
   const raw = String(req.headers.cookie || "");
   let token = "";
-  for (const part of raw.split(";")) {
+  // x10 화면(다른 사이트)에서는 아이폰 Safari 가 쿠키를 막으므로, 같은 서명 토큰을 Authorization 헤더로도 받는다
+  const auth = String(req.get("authorization") || "");
+  if (auth.startsWith("Bearer ")) token = auth.slice(7).trim();
+  if (!token) for (const part of raw.split(";")) {
     const trimmed = part.trim();
     if (!trimmed.startsWith(`${SESSION_COOKIE}=`)) continue;
     token = decodeURIComponent(trimmed.slice(SESSION_COOKIE.length + 1));
@@ -557,7 +560,7 @@ function pinMatches(given: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-function writeSessionCookie(res: express.Response, secure: boolean) {
+function writeSessionCookie(res: express.Response, secure: boolean): string {
   const exp = Date.now() + SESSION_TTL_MS;
   const value = signSession(exp);
   const parts = [
@@ -569,6 +572,7 @@ function writeSessionCookie(res: express.Response, secure: boolean) {
   ];
   if (secure) parts.push("Secure", "Partitioned");
   res.setHeader("Set-Cookie", parts.join("; "));
+  return value;
 }
 
 function clearSessionCookie(res: express.Response) {
@@ -683,7 +687,7 @@ async function startServer() {
     if (req.get("origin") === x10Origin) {
       res.setHeader("Access-Control-Allow-Origin", x10Origin);
       res.setHeader("Access-Control-Allow-Credentials", "true");
-      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Accept");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Accept, Authorization");
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
       res.setHeader("Vary", "Origin");
     }
@@ -734,9 +738,10 @@ async function startServer() {
       return;
     }
     loginFailures.delete(ip);
-    writeSessionCookie(res, loginSecure(req));
+    const token = writeSessionCookie(res, loginSecure(req));
     if (asJson) {
-      res.json({ ok: true });
+      // x10 화면용: 토큰은 x10 출처(CORS 허용된 곳)의 요청에만 돌려준다
+      res.json(req.get("origin") === x10Origin ? { ok: true, token } : { ok: true });
       return;
     }
     res.redirect(303, "/");
