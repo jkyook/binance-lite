@@ -4300,10 +4300,18 @@ export default function App() {
                                 width={72}
                                 tick={{ fill: '#8b98ad' }}
                               />
-                              {constituentChartRangeById(constituentChartRange).kind === 'candle' ? (
+                              <Line
+                                type="monotone"
+                                dataKey="price"
+                                stroke={constituentChartRangeById(constituentChartRange).kind === 'candle' ? 'rgba(0,0,0,0)' : '#3b82f6'}
+                                dot={false}
+                                strokeWidth={constituentChartRangeById(constituentChartRange).kind === 'candle' ? 1 : 1.5}
+                                isAnimationActive={false}
+                                legendType="none"
+                                activeDot={false}
+                              />
+                              {constituentChartRangeById(constituentChartRange).kind === 'candle' && (
                                 <ConstituentCandles points={constituentChart.points} />
-                              ) : (
-                                <Line type="monotone" dataKey="price" stroke="#3b82f6" dot={false} strokeWidth={1.5} isAnimationActive={false} />
                               )}
                               {showConstituentFills && constituentChart.fills.length > 0 && (
                                 <Scatter data={constituentChart.fills} dataKey="price" shape={ConstituentFillArrow} isAnimationActive={false} />
