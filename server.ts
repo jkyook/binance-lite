@@ -1598,6 +1598,7 @@ async function startServer() {
     let ev: any;
     try { ev = JSON.parse(raw); } catch { return; }
     liveStream.lastEventAt = Date.now();
+    if (ev?.e && ev.e !== "ORDER_TRADE_UPDATE") console.log(`[live-fill] 이벤트 ${ev.e}`);
     if (ev?.e === "listenKeyExpired") {
       liveStream.error = "listenKey 만료 — 재연결";
       try { liveSocket?.close(); } catch {}
@@ -1626,13 +1627,20 @@ async function startServer() {
     if (Date.now() < binanceBanUntil) { startUserStream(binanceBanUntil - Date.now() + 5_000); return; }
     try {
       liveKey = await listenKeyCall("POST");
-      const ws = await openWebSocket(`wss://fstream.binance.com/ws/${liveKey}`);
+      // 2026-04-23 이후 옛 주소(/ws/<listenKey>)는 연결만 되고 체결 알림이 오지 않는다 → /private 주소 사용
+      const ws = await openWebSocket(
+        `wss://fstream.binance.com/private/ws?listenKey=${encodeURIComponent(liveKey)}&events=ORDER_TRADE_UPDATE/ACCOUNT_UPDATE`
+      );
       liveSocket = ws;
-      ws.onopen = () => { liveStream.connected = true; liveStream.since = Date.now(); liveStream.error = ""; };
+      ws.onopen = () => {
+        liveStream.connected = true; liveStream.since = Date.now(); liveStream.error = "";
+        console.log("[live-fill] 바이낸스 실시간 체결 연결됨 (/private)");
+      };
       ws.onmessage = (m: any) => onUserEvent(typeof m.data === "string" ? m.data : String(m.data));
       ws.onerror = (e: any) => { liveStream.error = String(e?.message || "websocket error"); };
-      ws.onclose = () => {
+      ws.onclose = (ev: any) => {
         liveStream.connected = false;
+        console.warn(`[live-fill] 연결 끊김 code=${ev?.code ?? "?"} — 5초 뒤 재연결`);
         liveStream.reconnects++;
         if (liveSocket === ws) startUserStream(5_000); // 24시간 자동 종료·끊김 → 5초 뒤 재연결
       };
@@ -1656,6 +1664,7 @@ async function startServer() {
       connected: liveStream.connected,
       since: liveStream.since,
       lastEventAt: liveStream.lastEventAt,
+      reconnects: liveStream.reconnects,
       error: liveStream.error || undefined,
       fills: liveFills.filter((f) => f.time >= since),
     });
