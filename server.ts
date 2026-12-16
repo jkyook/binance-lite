@@ -2110,7 +2110,9 @@ async function startServer() {
   let arLast: any = { at: 0, status: "아직 확인 전" };
   let arHits = 0;
   let arBusy = false;
-  let arExchangeInfo: { at: number; tradfi: Set<string>; step: number; minQty: number } | null = null;
+  // BTC 가 기초자산인 USDⓈ-M 무기한(BTCUSDT·BTCUSDC 등) — 분기물(BTCUSDT_250627 등)은 제외
+  const isBtcPerp = (sym: string) => /^BTC(USDT|USDC|FDUSD|BUSD)$/.test(String(sym || "").toUpperCase());
+  let arExchangeInfo: { at: number; tradfi: Set<string>; lots: Map<string, { step: number; minQty: number }> } | null = null;
 
   async function arGetExchangeInfo() {
     if (arExchangeInfo && Date.now() - arExchangeInfo.at < 6 * 60 * 60_000) return arExchangeInfo;
@@ -2119,21 +2121,17 @@ async function startServer() {
     rateNoteHeaders("fapi", r);
     const info: any = await r.json();
     const tradfi = new Set<string>();
-    let step = 0.001;
-    let minQty = 0.001;
+    const lots = new Map<string, { step: number; minQty: number }>();
     for (const row of info?.symbols || []) {
       const sym = String(row?.symbol || "").toUpperCase();
       const kind = String(row?.underlyingType || "");
       if (sym && kind && kind !== "COIN") tradfi.add(sym);
-      if (sym === AR.symbol) {
+      if (isBtcPerp(sym)) {
         const lot = (row.filters || []).find((f: any) => f.filterType === "MARKET_LOT_SIZE") || (row.filters || []).find((f: any) => f.filterType === "LOT_SIZE");
-        if (lot) {
-          step = Number(lot.stepSize) || step;
-          minQty = Number(lot.minQty) || minQty;
-        }
+        lots.set(sym, { step: Number(lot?.stepSize) || 0.001, minQty: Number(lot?.minQty) || 0.001 });
       }
     }
-    arExchangeInfo = { at: Date.now(), tradfi, step, minQty };
+    arExchangeInfo = { at: Date.now(), tradfi, lots };
     return arExchangeInfo;
   }
 
@@ -2147,17 +2145,24 @@ async function startServer() {
     try {
       if (Date.now() < binanceBanUntil) { arHits = 0; set("바이낸스 조회 제한 중 — 대기"); return; }
       const [account, positions] = await Promise.all([binanceRequest("/fapi/v2/account"), binanceRequest("/fapi/v2/positionRisk")]);
-      const pos = (Array.isArray(positions) ? positions : []).find(
-        (p: any) => p.symbol === AR.symbol && Number(p.positionAmt) !== 0 && String(p.positionSide || "BOTH") !== "SHORT"
+      const posList: any[] = Array.isArray(positions) ? positions : [];
+      // BTC 매수 포지션(BTCUSDT·BTCUSDC …) 모두 — 여러 개면 각각 같은 비율로 줄인다
+      const btcLegs = posList.filter(
+        (p: any) => isBtcPerp(p.symbol) && Number(p.positionAmt) > 0 && Number(p.markPrice) > 0 && String(p.positionSide || "BOTH") !== "SHORT"
       );
-      const amt = pos ? Number(pos.positionAmt) : 0;
-      const mark = pos ? Number(pos.markPrice) : NaN;
-      if (!pos || !(amt > 0) || !(mark > 0)) {
+      if (!btcLegs.length) {
         arHits = 0;
         if (arState.ladder) { arState.ladder = null; arLog({ at: now, kind: "info", msg: "BTC 매수 포지션 없음 — 단계 초기화" }); }
-        set("BTC 매수 포지션 없음");
+        const held = posList
+          .filter((p: any) => Number(p.positionAmt) !== 0)
+          .map((p: any) => `${p.symbol} ${Number(p.positionAmt) > 0 ? "+" : ""}${Number(p.positionAmt)}${p.positionSide && p.positionSide !== "BOTH" ? "(" + p.positionSide + ")" : ""}`);
+        set(`BTC 매수 포지션 없음${held.length ? " · 보유: " + held.slice(0, 8).join(", ") : " · 선물 포지션 없음"}`);
         return;
       }
+      btcLegs.sort((a: any, b: any) => Math.abs(Number(b.notional) || 0) - Math.abs(Number(a.notional) || 0));
+      const pos = btcLegs[0];
+      const amt = btcLegs.reduce((s: number, p: any) => s + Number(p.positionAmt), 0);
+      const mark = Number(pos.markPrice); // 가장 큰 BTC 포지션의 마크가로 판단
       // 1단계 매도 가격보다 10% 넘게 회복하면 처음으로(조금 반등했다고 단계가 풀리지 않게)
       if (arState.ladder && mark > arState.ladder.firstPrice * (1 + AR.stepDrop)) {
         arLog({ at: now, kind: "info", msg: `BTC $${mark.toFixed(0)} — 1단계 매도가 $${arState.ladder.firstPrice.toFixed(0)}보다 10% 넘게 회복, 처음(30% 규칙)으로` });
@@ -2166,7 +2171,8 @@ async function startServer() {
       }
 
       const info = await arGetExchangeInfo();
-      const decimals = Math.max(0, Math.round(-Math.log10(info.step)));
+      const lotOf = (sym: string) => info.lots.get(String(sym).toUpperCase()) || { step: 0.001, minQty: 0.001 };
+      const decOf = (step: number) => Math.max(0, Math.round(-Math.log10(step)));
 
       // 시나리오 청산가(화면 표시용 + 1단계 판단용)
       let liq: number | null = null;
@@ -2201,10 +2207,19 @@ async function startServer() {
       const stage = ladder ? ladder.stage + 1 : 1;
       const ratio = ladder ? AR.stepRatio : AR.ratio;
       const trigger = ladder ? ladder.anchor * (1 - AR.stepDrop) : liq != null ? liq * AR.triggerMult : null;
-      // 보유 수량 이하로 내림(반대 포지션 방지)
-      const qty = Math.min(amt, Math.floor((amt * ratio) / info.step + 1e-9) * info.step);
+      // 포지션마다 보유 수량 이하로 내림(반대 포지션 방지), 최소 수량 미만인 포지션은 건너뜀
+      const legOrders = btcLegs
+        .map((p: any) => {
+          const lot = lotOf(p.symbol);
+          const have = Number(p.positionAmt);
+          const q = Math.min(have, Math.floor((have * ratio) / lot.step + 1e-9) * lot.step);
+          return { p, q, text: q.toFixed(decOf(lot.step)), ok: q >= lot.minQty && q > 0 };
+        })
+        .filter((o) => o.ok);
+      const qty = legOrders.reduce((s, o) => s + o.q, 0);
       const base = {
-        mark, amt, liq, liqPct, trigger, stage, ratio, qty: Number(qty.toFixed(decimals)), hits: arHits,
+        mark, amt, liq, liqPct, trigger, stage, ratio, qty: Number(qty.toFixed(6)), hits: arHits,
+        symbols: btcLegs.map((p: any) => p.symbol),
         anchor: ladder?.anchor ?? null, firstPrice: ladder?.firstPrice ?? null,
       };
       if (trigger == null) { arHits = 0; set(scNote ? `${scNote} — 건너뜀` : "기준가 없음", base); return; }
@@ -2215,15 +2230,26 @@ async function startServer() {
       if (!arState.enabled || !allowOrder) { set(`${stage}단계 조건 충족 — 자동 축소 꺼져 있음`, base); return; }
       if (arHits < AR.confirmNeeded) { set(`${stage}단계 조건 충족 — 다음 확인에서 한 번 더 맞으면 주문`, base); return; }
       if (now - arState.lastErrorAt < AR.errorWaitMs) { set(`${stage}단계 조건 충족 — 직전 주문 실패 뒤 10분 대기 중`, base); return; }
-      if (qty < info.minQty || qty <= 0) { set(`${stage}단계 축소 수량이 최소 주문 수량보다 작음`, base); return; }
+      if (!legOrders.length) { set(`${stage}단계 축소 수량이 최소 주문 수량보다 작음`, base); return; }
 
-      const params: Record<string, string> = { symbol: AR.symbol, side: "SELL", type: "MARKET", quantity: qty.toFixed(decimals) };
-      if (String(pos.positionSide || "BOTH") === "LONG") params.positionSide = "LONG";
-      else params.reduceOnly = "true";
       arHits = 0;
-      try {
-        const res: any = await binanceRequest("/fapi/v1/order", "POST", params);
-        const filled = Number(res?.avgPrice) > 0 ? Number(res.avgPrice) : mark;
+      const done: string[] = [];
+      const failed: string[] = [];
+      let filled = mark;
+      for (const o of legOrders) {
+        const params: Record<string, string> = { symbol: o.p.symbol, side: "SELL", type: "MARKET", quantity: o.text };
+        if (String(o.p.positionSide || "BOTH") === "LONG") params.positionSide = "LONG";
+        else params.reduceOnly = "true";
+        try {
+          const res: any = await binanceRequest("/fapi/v1/order", "POST", params);
+          if (o.p === pos && Number(res?.avgPrice) > 0) filled = Number(res.avgPrice);
+          done.push(`${o.p.symbol} ${o.text}`);
+        } catch (e: any) {
+          failed.push(`${o.p.symbol} ${o.text}: ${e?.message || e}`);
+        }
+      }
+      if (done.length) {
+        // 하나라도 팔렸으면 단계를 넘긴다(같은 단계를 두 번 팔지 않게)
         arState.lastOrderAt = now;
         arState.ladder = ladder
           ? { ...ladder, stage, anchor: filled }
@@ -2231,17 +2257,17 @@ async function startServer() {
         const why = ladder
           ? `직전 매도가 $${ladder.anchor.toFixed(0)}에서 10% 하락($${trigger.toFixed(0)})`
           : `청산가 $${(liq as number).toFixed(0)} × ${AR.triggerMult} = $${trigger.toFixed(0)} 도달`;
-        const msg = `${stage}단계: BTC ${qty.toFixed(decimals)} 시장가 매도(보유 ${amt}의 ${Math.round(ratio * 100)}%) · 마크 $${mark.toFixed(0)} · ${why} · 다음 단계 $${(filled * (1 - AR.stepDrop)).toFixed(0)}`;
-        arLog({ at: now, kind: "order", msg, qty, mark, liq: liq ?? undefined, trigger, orderId: Number(res?.orderId) || undefined });
-        set("주문 보냄", base);
+        const msg = `${stage}단계: ${done.join(", ")} 시장가 매도(보유의 ${Math.round(ratio * 100)}%) · 마크 $${mark.toFixed(0)} · ${why} · 다음 단계 $${(filled * (1 - AR.stepDrop)).toFixed(0)}`;
+        arLog({ at: now, kind: "order", msg, qty, mark, liq: liq ?? undefined, trigger });
         void arNotify(`🔻 [binance-lite 자동 축소] ${msg}`);
-      } catch (e: any) {
-        arState.lastErrorAt = now;
-        const msg = `${stage}단계 주문 실패: ${e?.message || e}`;
-        arLog({ at: now, kind: "error", msg, qty, mark, liq: liq ?? undefined, trigger });
-        set(msg, base);
-        void arNotify(`⚠️ [binance-lite 자동 축소] ${msg} — 10분 뒤 다시 확인`);
       }
+      if (failed.length) {
+        arState.lastErrorAt = now;
+        const msg = `${stage}단계 주문 실패: ${failed.join(" / ")}`;
+        arLog({ at: now, kind: "error", msg, qty, mark, liq: liq ?? undefined, trigger });
+        void arNotify(`⚠️ [binance-lite 자동 축소] ${msg}${done.length ? "" : " — 10분 뒤 다시 확인"}`);
+      }
+      set(done.length ? (failed.length ? "일부 주문 실패" : "주문 보냄") : "주문 실패", base);
     } catch (e: any) {
       arHits = 0;
       set(`확인 실패: ${e?.message || e}`);
@@ -2258,7 +2284,7 @@ async function startServer() {
     if (!arState.enabled && Date.now() - arLast.at > 60_000) await arCheck(false);
     res.json({
       enabled: arState.enabled,
-      rule: { symbol: AR.symbol, ratio: AR.ratio, triggerMult: AR.triggerMult, stepDrop: AR.stepDrop, stepRatio: AR.stepRatio, confirmNeeded: AR.confirmNeeded },
+      rule: { symbol: "BTC 무기한(USDT·USDC)", ratio: AR.ratio, triggerMult: AR.triggerMult, stepDrop: AR.stepDrop, stepRatio: AR.stepRatio, confirmNeeded: AR.confirmNeeded },
       lastOrderAt: arState.lastOrderAt,
       ladder: arState.ladder,
       last: arLast,
