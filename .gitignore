@@ -12,3 +12,4 @@ data/binance_ban_until
 .claude/
 data/quant_restriction.json
 data/live_fills.json
+data/auto_reduce.json

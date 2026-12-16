@@ -9,6 +9,7 @@ import { generateClaudeMarketInsights } from "./claudeInsightsBackend";
 import { generateMarketInsights as generateGeminiMarketInsights } from "./geminiInsightsBackend";
 import { generateGrokMarketInsights } from "./grokInsightsBackend";
 import { chatWithClaude, chatWithGemini, chatWithGrok, type ChatMessage } from "./aiChatBackend";
+import { computeScenarioLiq } from "./src/scenarioCalc";
 
 dotenv.config();
 
@@ -1866,12 +1867,10 @@ async function startServer() {
   });
 
   /** Spot/Earn/Funding 등 지갑 총액(USDT) — 호출 1회, 캐시로 IP 제한 완화 */
-  apiRouter.get("/wallets/overview", async (req, res) => {
+  async function getWalletsOverviewData(force = false): Promise<any> {
     try {
-      const force = String(req.query.refresh || "") === "1";
       if (!force && walletOverviewCache && Date.now() - walletOverviewCache.at < WALLET_OVERVIEW_CACHE_MS) {
-        res.json({ ...walletOverviewCache.data, cached: true });
-        return;
+        return { ...walletOverviewCache.data, cached: true };
       }
       const raw = await binanceRequest(
         "/sapi/v1/asset/wallet/balance",
@@ -1898,24 +1897,28 @@ async function startServer() {
         cached: false,
       };
       walletOverviewCache = { at: Date.now(), data };
-      res.json(data);
+      return data;
     } catch (err: any) {
       // 밴/오류 시 캐시가 있으면 그걸로 응답 (Exposed 유지)
       if (walletOverviewCache?.data) {
-        res.json({ ...walletOverviewCache.data, cached: true, staleError: err?.message });
-        return;
+        return { ...walletOverviewCache.data, cached: true, staleError: err?.message };
       }
+      throw err;
+    }
+  }
+  apiRouter.get("/wallets/overview", async (req, res) => {
+    try {
+      res.json(await getWalletsOverviewData(String(req.query.refresh || "") === "1"));
+    } catch (err: any) {
       sendApiError(res, err);
     }
   });
 
   /** Spot/Funding/Earn 세부만 (USD-M은 클라이언트가 이미 보유 — fapi 재호출 안 함) */
-  apiRouter.get("/wallets/details", async (req, res) => {
+  async function getWalletsDetailsData(force = false): Promise<any> {
     try {
-      const force = String(req.query.refresh || "") === "1";
       if (!force && walletDetailsCache && Date.now() - walletDetailsCache.at < WALLET_DETAILS_CACHE_MS) {
-        res.json({ ...walletDetailsCache.data, cached: true });
-        return;
+        return { ...walletDetailsCache.data, cached: true };
       }
 
       const priceMap = await getSpotUsdtPriceMap();
@@ -2015,35 +2018,219 @@ async function startServer() {
         note: "USD-M 세부는 클라이언트 futures account 사용(중복 REST 생략)",
       };
       walletDetailsCache = { at: Date.now(), data };
-      res.json(data);
+      return data;
     } catch (err: any) {
       if (walletDetailsCache?.data) {
-        res.json({ ...walletDetailsCache.data, cached: true, staleError: err?.message });
-        return;
+        return { ...walletDetailsCache.data, cached: true, staleError: err?.message };
       }
+      throw err;
+    }
+  }
+  apiRouter.get("/wallets/details", async (req, res) => {
+    try {
+      res.json(await getWalletsDetailsData(String(req.query.refresh || "") === "1"));
+    } catch (err: any) {
       sendApiError(res, err);
     }
   });
 
   /** Jupiter portfolio (public wallet). USD 순자산 — 바이낸스 담보 합계에 넣지 않음. */
-  apiRouter.get("/jupiter/portfolio", async (req, res) => {
+  async function getJupiterData(force = false): Promise<any> {
     try {
-      const force = String(req.query.refresh || "") === "1";
       if (!force && jupiterPortfolioCache && Date.now() - jupiterPortfolioCache.at < JUPITER_PORTFOLIO_CACHE_MS) {
-        res.json({ ...jupiterPortfolioCache.data, cached: true });
-        return;
+        return { ...jupiterPortfolioCache.data, cached: true };
       }
       const data = await fetchJupiterPortfolio();
       jupiterPortfolioCache = { at: Date.now(), data };
-      res.json(data);
+      return data;
     } catch (err: any) {
       console.error("[Jupiter Portfolio Error]", err?.message || err);
       if (jupiterPortfolioCache?.data) {
-        res.json({ ...jupiterPortfolioCache.data, cached: true, staleError: err?.message });
-        return;
+        return { ...jupiterPortfolioCache.data, cached: true, staleError: err?.message };
       }
+      throw err;
+    }
+  }
+  apiRouter.get("/jupiter/portfolio", async (req, res) => {
+    try {
+      res.json(await getJupiterData(String(req.query.refresh || "") === "1"));
+    } catch (err: any) {
       sendApiError(res, err);
     }
+  });
+
+  // ── 자동 축소: 시나리오 청산가(BTC)의 1.2배까지 BTC 마크가가 내려오면 BTCUSDT 매수 포지션 30% 시장가 매도 ──
+  // 안전장치: 연속 2번(30초 간격) 조건 충족 때만 주문, 주문(또는 실패) 뒤 10분 대기,
+  // 지갑 총액·Jupiter 를 못 읽으면(순자산이 낮게 잡혀 잘못 팔 수 있음) 건너뜀, 켜고 끄기는 로그인한 화면에서만.
+  const AUTO_REDUCE_FILE = path.join(process.cwd(), "data", "auto_reduce.json");
+  const AR = { symbol: "BTCUSDT", ratio: 0.3, triggerMult: 1.2, checkMs: 30_000, confirmNeeded: 2, cooldownMs: 10 * 60_000, staleMs: 15 * 60_000 };
+  type ArEvent = { at: number; kind: "order" | "error" | "info"; msg: string; qty?: number; mark?: number; liq?: number; trigger?: number; orderId?: number };
+  const arState: { enabled: boolean; lastOrderAt: number; history: ArEvent[] } = (() => {
+    try {
+      const j = JSON.parse(fs.readFileSync(AUTO_REDUCE_FILE, "utf8"));
+      return { enabled: !!j.enabled, lastOrderAt: Number(j.lastOrderAt) || 0, history: Array.isArray(j.history) ? j.history.slice(-50) : [] };
+    } catch {
+      return { enabled: false, lastOrderAt: 0, history: [] };
+    }
+  })();
+  const arSave = () => {
+    try {
+      fs.mkdirSync(path.dirname(AUTO_REDUCE_FILE), { recursive: true });
+      fs.writeFileSync(AUTO_REDUCE_FILE, JSON.stringify(arState), "utf8");
+    } catch (e) {
+      console.warn("[auto-reduce] 저장 실패:", (e as Error).message);
+    }
+  };
+  const arLog = (ev: ArEvent) => {
+    arState.history.push(ev);
+    if (arState.history.length > 50) arState.history.splice(0, arState.history.length - 50);
+    arSave();
+    console.log(`[auto-reduce] ${ev.kind} ${ev.msg}`);
+  };
+  const arNotify = async (text: string) => {
+    if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) return;
+    try {
+      await telegramRequest("sendMessage", { chat_id: TELEGRAM_CHAT_ID, text, disable_web_page_preview: true });
+    } catch (e: any) {
+      console.warn("[auto-reduce] telegram 실패:", e?.message);
+    }
+  };
+  let arLast: any = { at: 0, status: "아직 확인 전" };
+  let arHits = 0;
+  let arBusy = false;
+  let arExchangeInfo: { at: number; tradfi: Set<string>; step: number; minQty: number } | null = null;
+
+  async function arGetExchangeInfo() {
+    if (arExchangeInfo && Date.now() - arExchangeInfo.at < 6 * 60 * 60_000) return arExchangeInfo;
+    await rateAcquire("fapi", "/fapi/v1/exchangeInfo", "GET", 1);
+    const r = await fetch(`${BASE_URL}/fapi/v1/exchangeInfo`);
+    rateNoteHeaders("fapi", r);
+    const info: any = await r.json();
+    const tradfi = new Set<string>();
+    let step = 0.001;
+    let minQty = 0.001;
+    for (const row of info?.symbols || []) {
+      const sym = String(row?.symbol || "").toUpperCase();
+      const kind = String(row?.underlyingType || "");
+      if (sym && kind && kind !== "COIN") tradfi.add(sym);
+      if (sym === AR.symbol) {
+        const lot = (row.filters || []).find((f: any) => f.filterType === "MARKET_LOT_SIZE") || (row.filters || []).find((f: any) => f.filterType === "LOT_SIZE");
+        if (lot) {
+          step = Number(lot.stepSize) || step;
+          minQty = Number(lot.minQty) || minQty;
+        }
+      }
+    }
+    arExchangeInfo = { at: Date.now(), tradfi, step, minQty };
+    return arExchangeInfo;
+  }
+
+  async function arCheck(allowOrder: boolean) {
+    if (arBusy) return;
+    arBusy = true;
+    const now = Date.now();
+    const set = (status: string, extra: Record<string, unknown> = {}) => {
+      arLast = { at: now, status, ...extra };
+    };
+    try {
+      if (Date.now() < binanceBanUntil) { arHits = 0; set("바이낸스 조회 제한 중 — 대기"); return; }
+      const [account, positions] = await Promise.all([binanceRequest("/fapi/v2/account"), binanceRequest("/fapi/v2/positionRisk")]);
+      const pos = (Array.isArray(positions) ? positions : []).find(
+        (p: any) => p.symbol === AR.symbol && Number(p.positionAmt) !== 0 && String(p.positionSide || "BOTH") !== "SHORT"
+      );
+      const amt = pos ? Number(pos.positionAmt) : 0;
+      const mark = pos ? Number(pos.markPrice) : NaN;
+      if (!pos || !(amt > 0) || !(mark > 0)) { arHits = 0; set("BTC 매수 포지션 없음"); return; }
+
+      const [overview, details, jup, info, spot] = await Promise.all([
+        getWalletsOverviewData().catch(() => null),
+        getWalletsDetailsData().catch(() => null),
+        getJupiterData().catch(() => null),
+        arGetExchangeInfo(),
+        getSpotUsdtPriceMap().catch(() => ({} as Record<string, number>)),
+      ]);
+      const fresh = (d: any) => d && Number.isFinite(Number(d.updatedAt)) && now - Number(d.updatedAt) < AR.staleMs;
+      if (!fresh(overview)) { arHits = 0; set("지갑 총액을 못 읽음 — 건너뜀"); return; }
+      if (JUPITER_WALLET && !fresh(jup)) { arHits = 0; set("Jupiter 잔고를 못 읽음 — 건너뜀"); return; }
+
+      const markOf = (asset: string) => {
+        const p = (positions as any[]).find((x) => x.symbol === `${asset}USDT`);
+        const px = p ? Number(p.markPrice) : Number(spot[`${asset}USDT`]);
+        return px > 0 ? px : NaN;
+      };
+      const sc = computeScenarioLiq({
+        account, positions, walletsOverview: overview, walletsDetails: details, jupiter: JUPITER_WALLET ? jup : null, tradfi: info.tradfi, markOf,
+      });
+      if (!sc) { arHits = 0; set("시나리오 계산 실패"); return; }
+      if (sc.liqDownPct == null) { arHits = 0; set(sc.liqUpPct != null ? "순매도 노출 — 하락 청산 없음" : "−95%까지 청산 없음", { mark, amt }); return; }
+
+      const liq = mark * (1 + sc.liqDownPct / 100);
+      const trigger = liq * AR.triggerMult;
+      const hit = mark <= trigger;
+      arHits = hit ? arHits + 1 : 0;
+      const qty = Math.floor((amt * AR.ratio) / info.step + 1e-9) * info.step;
+      const decimals = Math.max(0, Math.round(-Math.log10(info.step)));
+      const base = { mark, amt, liq, trigger, liqPct: sc.liqDownPct, qty: Number(qty.toFixed(decimals)), hits: arHits };
+      if (!hit) { set("감시 중", base); return; }
+      if (!arState.enabled || !allowOrder) { set("조건 충족 — 자동 축소 꺼져 있음", base); return; }
+      if (arHits < AR.confirmNeeded) { set("조건 충족 — 다음 확인에서 한 번 더 맞으면 주문", base); return; }
+      if (now - arState.lastOrderAt < AR.cooldownMs) { set("조건 충족 — 직전 주문 뒤 10분 대기 중", base); return; }
+      if (qty < info.minQty) { set("축소 수량이 최소 주문 수량보다 작음", base); return; }
+
+      const params: Record<string, string> = { symbol: AR.symbol, side: "SELL", type: "MARKET", quantity: qty.toFixed(decimals) };
+      if (String(pos.positionSide || "BOTH") === "LONG") params.positionSide = "LONG";
+      else params.reduceOnly = "true";
+      arState.lastOrderAt = now;
+      arHits = 0;
+      try {
+        const res: any = await binanceRequest("/fapi/v1/order", "POST", params);
+        const msg = `BTC ${qty.toFixed(decimals)} 시장가 매도(보유 ${amt}의 30%) · 마크 $${mark.toFixed(0)} ≤ 기준 $${trigger.toFixed(0)} (청산가 $${liq.toFixed(0)})`;
+        arLog({ at: now, kind: "order", msg, qty, mark, liq, trigger, orderId: Number(res?.orderId) || undefined });
+        set("주문 보냄", base);
+        void arNotify(`🔻 [binance-lite 자동 축소] ${msg}`);
+      } catch (e: any) {
+        const msg = `주문 실패: ${e?.message || e}`;
+        arLog({ at: now, kind: "error", msg, qty, mark, liq, trigger });
+        set(msg, base);
+        void arNotify(`⚠️ [binance-lite 자동 축소] ${msg} — 10분 뒤 다시 확인`);
+      }
+    } catch (e: any) {
+      arHits = 0;
+      set(`확인 실패: ${e?.message || e}`);
+    } finally {
+      arBusy = false;
+    }
+  }
+  setInterval(() => {
+    if (arState.enabled) void arCheck(true);
+  }, AR.checkMs);
+
+  apiRouter.get("/auto-reduce", async (_req, res) => {
+    // 꺼져 있어도 화면에서 기준가를 볼 수 있게, 열 때 1분에 한 번만 계산(주문은 안 함)
+    if (!arState.enabled && Date.now() - arLast.at > 60_000) await arCheck(false);
+    res.json({
+      enabled: arState.enabled,
+      rule: { symbol: AR.symbol, ratio: AR.ratio, triggerMult: AR.triggerMult, confirmNeeded: AR.confirmNeeded, cooldownMs: AR.cooldownMs },
+      lastOrderAt: arState.lastOrderAt,
+      last: arLast,
+      history: arState.history.slice(-10).reverse(),
+    });
+  });
+  apiRouter.post("/auto-reduce", (req, res) => {
+    if (!requireOrderPin(req, res)) return;
+    const enabled = req.body?.enabled;
+    if (typeof enabled !== "boolean") {
+      res.status(400).json({ error: "enabled(true/false)가 필요합니다." });
+      return;
+    }
+    if (arState.enabled !== enabled) {
+      arState.enabled = enabled;
+      arHits = 0;
+      arLog({ at: Date.now(), kind: "info", msg: enabled ? "자동 축소 켬" : "자동 축소 끔" });
+      void arNotify(`ℹ️ [binance-lite] 자동 축소 ${enabled ? "켬" : "끔"}`);
+      if (enabled) void arCheck(true);
+    }
+    res.json({ enabled: arState.enabled });
   });
 
   app.use("/api", apiRouter);

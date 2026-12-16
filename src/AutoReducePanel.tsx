@@ -1,0 +1,111 @@
+import { useEffect, useState } from 'react';
+
+// 자동 축소 상태·토글 — 서버(/api/auto-reduce)가 30초마다 확인하고 주문한다. 화면을 닫아도 서버에서 돈다.
+type Status = {
+  enabled: boolean;
+  rule: { ratio: number; triggerMult: number; confirmNeeded: number; cooldownMs: number };
+  lastOrderAt: number;
+  last: { at: number; status: string; mark?: number; liq?: number; trigger?: number; liqPct?: number; qty?: number; amt?: number };
+  history: Array<{ at: number; kind: string; msg: string }>;
+};
+
+const usd = (n?: number) => (n != null && Number.isFinite(n) ? '$' + Math.round(n).toLocaleString('en-US') : '—');
+const hm = (ms: number) =>
+  new Date(ms).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+
+export default function AutoReducePanel() {
+  const [st, setSt] = useState<Status | null>(null);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = async () => {
+    try {
+      const r = await fetch('/api/auto-reduce', { cache: 'no-store' });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d?.error || String(r.status));
+      setSt(d);
+      setErr('');
+    } catch (e: any) {
+      setErr(e?.message || '상태 조회 실패');
+    }
+  };
+  useEffect(() => {
+    void load();
+    const t = setInterval(() => void load(), 30_000);
+    return () => clearInterval(t);
+  }, []);
+
+  const toggle = async () => {
+    if (!st || busy) return;
+    const next = !st.enabled;
+    if (
+      next &&
+      !window.confirm(
+        `자동 축소를 켭니다.\n\nBTC 마크가가 시나리오 청산가의 ${st.rule.triggerMult}배 이하로 내려오면 BTCUSDT 매수 포지션의 ${Math.round(
+          st.rule.ratio * 100
+        )}%를 시장가로 매도합니다. 조건이 다시 맞으면 10분 간격으로 반복합니다.\n\n켤까요?`
+      )
+    )
+      return;
+    setBusy(true);
+    try {
+      const r = await fetch('/api/auto-reduce', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: next }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d?.error || String(r.status));
+      await load();
+    } catch (e: any) {
+      setErr(e?.message || '변경 실패');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const l = st?.last;
+  const near = l?.mark && l?.trigger ? (l.mark / l.trigger - 1) * 100 : null;
+  return (
+    <div className="panel-soft p-2.5 mb-3">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <div className="text-[10px] text-ink-400">자동 축소 · BTC 청산가 ×{st?.rule.triggerMult ?? 1.2} 도달 시 {Math.round((st?.rule.ratio ?? 0.3) * 100)}% 매도</div>
+          <div className="text-sm font-mono tabular-nums text-white">
+            기준 {usd(l?.trigger)}
+            <span className="ml-1.5 text-ink-400 text-[11px]">
+              청산 {usd(l?.liq)} · 현재 {usd(l?.mark)}
+              {near != null ? ` (${near >= 0 ? '+' : ''}${near.toFixed(1)}%)` : ''}
+            </span>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => void toggle()}
+          disabled={!st || busy}
+          aria-pressed={!!st?.enabled}
+          className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold border transition ${
+            st?.enabled ? 'bg-danger/20 border-danger/50 text-danger' : 'bg-white/[0.04] border-white/10 text-ink-300'
+          }`}
+        >
+          {st?.enabled ? '켜짐' : '꺼짐'}
+        </button>
+      </div>
+      <div className="mt-1 text-[10px] font-mono text-ink-500 leading-snug">
+        {err ? <span className="text-danger">{err}</span> : l ? `${l.status}${l.at ? ' · ' + hm(l.at) : ''}${l.qty ? ` · 축소 수량 ${l.qty} BTC` : ''}` : '불러오는 중…'}
+      </div>
+      {st && st.history.filter((h) => h.kind !== 'info').length > 0 && (
+        <div className="mt-1 text-[10px] font-mono text-ink-400 leading-snug space-y-0.5">
+          {st.history
+            .filter((h) => h.kind !== 'info')
+            .slice(0, 3)
+            .map((h) => (
+              <div key={h.at} className={h.kind === 'error' ? 'text-danger' : ''}>
+                {hm(h.at)} {h.msg}
+              </div>
+            ))}
+        </div>
+      )}
+    </div>
+  );
+}

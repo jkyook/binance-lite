@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef, useMemo, type ReactElement } from 'react';
 import { estimateCrossLiq } from './liqEstimate';
+import AutoReducePanel from './AutoReducePanel';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -4867,6 +4868,7 @@ export default function App() {
                 </div>
               </div>
             </div>
+            <AutoReducePanel />
             <p className="mb-2 text-[10px] font-mono text-ink-400 leading-snug">
               0% 잔액 {formatSignedUsd(scenarioView.balance0)}
               {' · '}이후 잔액 = 이 금액 + 기준 노출 × Δ
