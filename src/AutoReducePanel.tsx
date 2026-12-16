@@ -9,6 +9,7 @@ type Status = {
   last: {
     at: number; status: string; mark?: number; liq?: number | null; trigger?: number | null; liqPct?: number | null;
     qty?: number; amt?: number; stage?: number; ratio?: number;
+    plan?: Array<{ stage: number; price: number; ratio: number; sell: number; sellUsd: number; remain: number }>;
   };
   history: Array<{ at: number; kind: string; msg: string }>;
 };
@@ -103,6 +104,35 @@ export default function AutoReducePanel() {
       <div className="mt-1 text-[10px] font-mono text-ink-500 leading-snug">
         {err ? <span className="text-danger">{err}</span> : l ? `${l.status}${l.at ? ' · ' + hm(l.at) : ''}${l.qty ? ` · 축소 수량 ${l.qty} BTC` : ''}` : '불러오는 중…'}
       </div>
+      {l?.plan && l.plan.length > 0 && (
+        <div className="mt-2 overflow-x-auto">
+          <table className="w-full text-[10px] font-mono tabular-nums">
+            <thead>
+              <tr className="text-ink-500 text-left">
+                <th className="font-normal py-0.5">단계</th>
+                <th className="font-normal text-right">매도 시점(BTC)</th>
+                <th className="font-normal text-right">현재가 대비</th>
+                <th className="font-normal text-right">매도</th>
+                <th className="font-normal text-right">금액</th>
+                <th className="font-normal text-right">남는 BTC</th>
+              </tr>
+            </thead>
+            <tbody>
+              {l.plan.map((r) => (
+                <tr key={r.stage} className="text-ink-300 border-t border-white/[0.04]">
+                  <td className="py-0.5">{r.stage} · {Math.round(r.ratio * 100)}%</td>
+                  <td className="text-right text-white">{usd(r.price)}</td>
+                  <td className="text-right">{l.mark ? `${((r.price / l.mark - 1) * 100).toFixed(1)}%` : '—'}</td>
+                  <td className="text-right text-danger">{r.sell} BTC</td>
+                  <td className="text-right">{usd(r.sellUsd)}</td>
+                  <td className="text-right">{r.remain}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div className="mt-0.5 text-[9px] text-ink-500">가격이 계속 내린다고 가정 · 실제 다음 단계는 체결가에서 10% 아래 · 1단계 가격은 청산가에 따라 바뀜</div>
+        </div>
+      )}
       {st && st.history.filter((h) => h.kind !== 'info').length > 0 && (
         <div className="mt-1 text-[10px] font-mono text-ink-400 leading-snug space-y-0.5">
           {st.history

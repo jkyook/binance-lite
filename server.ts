@@ -2222,6 +2222,27 @@ async function startServer() {
         symbols: btcLegs.map((p: any) => p.symbol),
         anchor: ladder?.anchor ?? null, firstPrice: ladder?.firstPrice ?? null,
       };
+      // 앞으로의 단계표(가격이 계속 내린다고 가정, 체결가 = 기준가로 근사)
+      const plan: Array<{ stage: number; price: number; ratio: number; sell: number; sellUsd: number; remain: number }> = [];
+      if (trigger != null) {
+        const rem = btcLegs.map((p: any) => ({ sym: String(p.symbol), have: Number(p.positionAmt) }));
+        let price = trigger;
+        for (let k = 0; k < 10; k++) {
+          const stg = stage + k;
+          const r = stg === 1 ? AR.ratio : AR.stepRatio;
+          let sell = 0;
+          for (const leg of rem) {
+            const lot = lotOf(leg.sym);
+            const q = Math.min(leg.have, Math.floor((leg.have * r) / lot.step + 1e-9) * lot.step);
+            if (q >= lot.minQty && q > 0) { leg.have -= q; sell += q; }
+          }
+          if (sell <= 0) break;
+          const remain = rem.reduce((t, l) => t + l.have, 0);
+          plan.push({ stage: stg, price, ratio: r, sell: Number(sell.toFixed(6)), sellUsd: sell * price, remain: Number(remain.toFixed(6)) });
+          price = price * (1 - AR.stepDrop);
+        }
+      }
+      (base as any).plan = plan;
       if (trigger == null) { arHits = 0; set(scNote ? `${scNote} — 건너뜀` : "기준가 없음", base); return; }
       const hit = mark <= trigger;
       arHits = hit ? arHits + 1 : 0;
