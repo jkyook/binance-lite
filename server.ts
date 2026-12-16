@@ -1573,8 +1573,31 @@ async function startServer() {
 
   // ── 실시간 체결: 바이낸스 User Data Stream(ORDER_TRADE_UPDATE)을 받아 메모리에 보관 ──
   // x10 은 /futures/fills-live 를 몇 초마다 읽기만 하므로 바이낸스 조회 한도를 쓰지 않는다.
-  const liveFills: Trade24h[] = [];
   const LIVE_FILLS_MAX = 500;
+  // 서버를 재시작해도 최근 실시간 체결이 남도록 파일에 보관(24시간분)
+  const LIVE_FILLS_FILE = path.join(process.cwd(), "data", "live_fills.json");
+  const liveFills: Trade24h[] = (() => {
+    try {
+      const arr = JSON.parse(fs.readFileSync(LIVE_FILLS_FILE, "utf8"));
+      const cut = Date.now() - 24 * 60 * 60 * 1000;
+      return Array.isArray(arr) ? arr.filter((f: any) => f && Number(f.time) >= cut).slice(-LIVE_FILLS_MAX) : [];
+    } catch {
+      return [];
+    }
+  })();
+  let liveFillsSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  function saveLiveFillsSoon() {
+    if (liveFillsSaveTimer) return;
+    liveFillsSaveTimer = setTimeout(() => {
+      liveFillsSaveTimer = null;
+      try {
+        fs.mkdirSync(path.dirname(LIVE_FILLS_FILE), { recursive: true });
+        fs.writeFileSync(LIVE_FILLS_FILE, JSON.stringify(liveFills), "utf8");
+      } catch (e) {
+        console.warn("[live-fill] 저장 실패:", (e as Error).message);
+      }
+    }, 2_000);
+  }
   const liveStream = { connected: false, since: 0, lastEventAt: 0, error: "", reconnects: 0 };
   let liveKey = "";
   let liveKeepalive: ReturnType<typeof setInterval> | null = null;
@@ -1616,7 +1639,9 @@ async function startServer() {
     if (liveFills.some((f) => f.symbol === fill.symbol && f.id === fill.id)) return;
     liveFills.push(fill);
     if (liveFills.length > LIVE_FILLS_MAX) liveFills.splice(0, liveFills.length - LIVE_FILLS_MAX);
-    trades24hCache = null; // 다음 24시간 목록 조회 땐 새로 스캔(증분)
+    // 24시간 목록 캐시는 지우지 않는다: 지우면 새로고침마다 바이낸스 전체 조회가 돌아 느려지고 한도에 걸린다.
+    // 실시간 체결은 /futures/trades-24h 응답에 합쳐서 내보낸다.
+    saveLiveFillsSoon();
     console.log(`[live-fill] ${fill.symbol} ${fill.side} ${fill.qty}@${fill.price}`);
   }
 
@@ -1670,12 +1695,37 @@ async function startServer() {
     });
   });
 
+  // 24시간 체결 목록(캐시)에 그 뒤 들어온 실시간 체결을 합친다
+  function withLiveFills(data: any) {
+    if (!data) return data;
+    const cut = Date.now() - 24 * 60 * 60 * 1000;
+    const seen = new Set<string>();
+    const all: Trade24h[] = [];
+    for (const t of [...liveFills, ...(data.buy || []), ...(data.sell || [])] as Trade24h[]) {
+      const k = t.symbol + ":" + t.id;
+      if (seen.has(k) || t.time < cut) continue;
+      seen.add(k);
+      all.push(t);
+    }
+    all.sort((a, b) => b.time - a.time);
+    const buy = all.filter((t) => t.side === "BUY");
+    const sell = all.filter((t) => t.side === "SELL");
+    return {
+      ...data,
+      buy,
+      sell,
+      buyUsd: buy.reduce((s, t) => s + t.quoteQty, 0),
+      sellUsd: sell.reduce((s, t) => s + t.quoteQty, 0),
+      liveMerged: true,
+    };
+  }
+
   apiRouter.get("/futures/trades-24h", async (req, res) => {
     try {
       const force = String(req.query.refresh || "") === "1";
       const full = String(req.query.full || "") === "1";
       if (!force && trades24hCache && Date.now() - trades24hCache.at < TRADES_24H_CACHE_MS) {
-        res.json({ ...trades24hCache.data, cached: true });
+        res.json({ ...withLiveFills(trades24hCache.data), cached: true });
         return;
       }
       // 동시에 여러 탭/요청이 와도 스캔은 한 번만
@@ -1686,10 +1736,15 @@ async function startServer() {
       }
       const data = await trades24hInflight;
       trades24hCache = { at: Date.now(), data };
-      res.json(data);
+      res.json(withLiveFills(data));
     } catch (err: any) {
       if (trades24hCache?.data) {
-        res.json({ ...trades24hCache.data, cached: true, staleError: err?.message });
+        res.json({ ...withLiveFills(trades24hCache.data), cached: true, staleError: err?.message });
+        return;
+      }
+      if (liveFills.length) {
+        // 바이낸스 조회가 실패해도 실시간으로 받은 체결은 보여 준다
+        res.json({ ...withLiveFills({ buy: [], sell: [], symbols: [], updatedAt: Date.now() }), partial: true, staleError: err?.message });
         return;
       }
       sendApiError(res, err);
