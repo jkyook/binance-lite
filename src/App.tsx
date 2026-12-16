@@ -1346,6 +1346,13 @@ export default function App() {
     return Array.from(new Set(names));
   }, [positions, tradfiSymbols]);
 
+  // BTC 포지션이 없을 때 청산가 환산에 쓸 시세(시나리오를 다시 계산할 때만 읽는다)
+  const btcRefPxRef = useRef(0);
+  {
+    const raw = stats['BTCUSDT']?.price;
+    const px = typeof raw === 'number' ? raw : parseFloat(String(raw ?? ''));
+    if (px > 0) btcRefPxRef.current = px;
+  }
   const scenarioView = useMemo(() => {
     const empty = {
       rows: [] as Array<{
@@ -1372,6 +1379,7 @@ export default function App() {
       balance0: 0,
       liqDownPct: null as number | null,
       liqUpPct: null as number | null,
+      refBtc: 0,
     };
     if (!accountInfo || !accountInfo.assets) return empty;
 
@@ -1478,11 +1486,20 @@ export default function App() {
 
     const scenarios = [-50, -40, -30, -20, -10, -5, 0, 5, 10, 20, 30, 50, 100, 200, 300];
     const rows = scenarios.map((pct) => evalAt(pct));
+    // 0.5% 간격으로 처음 청산되는 칸을 찾고, 그 사이를 이분법으로 좁힌다(계단처럼 튀지 않게)
+    const refine = (safe: number, hit: number) => {
+      for (let i = 0; i < 30; i += 1) {
+        const mid = (safe + hit) / 2;
+        if (evalAt(mid).liquidated) hit = mid;
+        else safe = mid;
+      }
+      return hit;
+    };
     let liqDownPct: number | null = null;
     for (let step = 0; step <= 190; step += 1) {
       const pct = -step * 0.5;
       if (evalAt(pct).liquidated) {
-        liqDownPct = pct;
+        liqDownPct = step === 0 ? 0 : refine(pct + 0.5, pct);
         break;
       }
     }
@@ -1491,13 +1508,17 @@ export default function App() {
       for (let step = 1; step <= 600; step += 1) {
         const pct = step * 0.5;
         if (evalAt(pct).liquidated) {
-          liqUpPct = pct;
+          liqUpPct = refine(pct - 0.5, pct);
           break;
         }
       }
     }
+    // 청산가 환산 기준 BTC 가격 = 이 시나리오를 계산한 시점의 마크가(실시간 시세에 곱하면 가격 따라 움직인다)
+    const btcPos = positions.find((p) => p.symbol === 'BTCUSDT');
+    const btcMark = btcPos ? parseFloat(btcPos.markPrice) : NaN;
+    const refBtc = btcMark > 0 ? btcMark : btcRefPxRef.current;
 
-    return { rows, binanceCoin, jupiterCoin, coinPosition, coinUpnl, baseExposure, equity0, balance0, liqDownPct, liqUpPct };
+    return { rows, binanceCoin, jupiterCoin, coinPosition, coinUpnl, baseExposure, equity0, balance0, liqDownPct, liqUpPct, refBtc };
   }, [accountInfo, positions, scenarioCollateral, tradfiSymbols, walletCollateralRows, allWalletsOverview, jupiterPortfolio]);
 
   const scenarioResults = scenarioView.rows;
@@ -4833,9 +4854,7 @@ export default function App() {
                       : formatPct(scenarioView.liqDownPct)}
                   {(() => {
                     const liqPct = scenarioView.liqDownPct ?? scenarioView.liqUpPct;
-                    const raw = stats['BTCUSDT']?.price
-                      ?? positions.find((p) => p.symbol === 'BTCUSDT')?.markPrice;
-                    const btc = typeof raw === 'number' ? raw : parseFloat(String(raw ?? ''));
+                    const btc = scenarioView.refBtc;
                     if (liqPct == null || !(btc > 0)) return null;
                     const at = btc * (1 + liqPct / 100);
                     if (!(at > 0)) return null;
