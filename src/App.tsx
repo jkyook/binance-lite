@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef, useMemo, type ReactElement } from 'react';
+import { estimateCrossLiq } from './liqEstimate';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -1501,55 +1502,14 @@ export default function App() {
 
   const scenarioResults = scenarioView.rows;
 
-  // Estimate Liquidation Price for Active Symbol
+  // 청산가 직접 계산(교차마진) — 바이낸스 값과 나란히 보여 계산이 맞는지 비교한다. 계산식은 src/liqEstimate.ts
   const liquidationPriceEstimate = useMemo(() => {
-    if (!accountInfo || !accountInfo.assets || positions.length === 0) return null;
-    const pos = positions.find(p => p.symbol === activeSymbol);
+    if (!accountInfo || positions.length === 0) return null;
+    const pos = positions.find(p => p.symbol === activeSymbol && parseFloat(p.positionAmt) !== 0);
     if (!pos) return null;
-
-    const amount = parseFloat(pos.positionAmt);
-    if (amount === 0) return null;
-
-    const entry = parseFloat(pos.entryPrice);
-    
-    // Total Clean Wallet Balance (sum of assets value in USDT without current uPnL)
-    const totalCleanWalletBalance = accountInfo.assets.reduce((sum: number, a: any) => {
-      const upnl = parseFloat(a.unrealizedProfit || '0');
-      const mb = parseFloat(a.marginBalance || '0');
-      return sum + (mb - upnl);
-    }, 0);
-    
-    // Sum of UPNL for OTHER positions (uPnL = Size * (Mark - Entry))
-    const otherUPNL = positions.filter(p => p.symbol !== activeSymbol).reduce((sum, p) => {
-      const amount = parseFloat(p.positionAmt);
-      const mark = parseFloat(p.markPrice);
-      const entry = parseFloat(p.entryPrice);
-      return sum + (amount * (mark - entry));
-    }, 0);
-    
-    // Maint Margin for OTHER positions
-    const otherMaintMargin = positions.filter(p => p.symbol !== activeSymbol).reduce((sum, p) => {
-      const info = accountInfo.positions?.find((apiP: any) => apiP.symbol === p.symbol);
-      return sum + parseFloat(info?.maintMargin || '0');
-    }, 0);
-
-    // Maintenance Margin Rate for current position
-    const currentInfo = accountInfo.positions?.find((apiP: any) => apiP.symbol === activeSymbol);
-    const maintMarginRate = parseFloat(currentInfo?.maintMargin || '0') / Math.max(1, Math.abs(parseFloat(currentInfo?.notional || '1')));
-    
-    const mmr = maintMarginRate || 0.004;
-
-    // Formula for Cross Margin Liquidation Price (P_liq):
-    // WB + otherUPNL + S_j * (P_liq - E_j) = sum(MM_i_other) + abs(S_j) * P_liq * MMR_j
-    // P_liq * (S_j - abs(S_j) * MMR_j) = otherMaintMargin - totalCleanWalletBalance - otherUPNL + (S_j * E_j)
-    // P_liq = (otherMaintMargin - totalCleanWalletBalance - otherUPNL + S_j * E_j) / (S_j - abs(S_j) * MMR_j)
-    
-    const numerator = otherMaintMargin - totalCleanWalletBalance - otherUPNL + (amount * entry);
-    const denominator = amount - (Math.abs(amount) * mmr);
-
-    if (denominator === 0) return null;
-    const liqPrice = numerator / denominator;
-    return Number.isFinite(liqPrice) && liqPrice > 0 ? liqPrice : null;
+    const est = estimateCrossLiq(accountInfo, activeSymbol).price;
+    const binance = parseFloat(pos.liquidationPrice);
+    return { est, binance: Number.isFinite(binance) && binance > 0 ? binance : null };
   }, [accountInfo, positions, activeSymbol]);
 
   // 변수명 sevenDayIncome은 호환을 위해 유지 (기간은 historyDays).
@@ -2766,11 +2726,12 @@ export default function App() {
       notional: Math.abs(amt) * (Number.isFinite(mark) ? mark : 0),
       breakEven: Number.isFinite(breakEven) && breakEven > 0 ? breakEven : null,
       liq: Number.isFinite(liq) && liq > 0 ? liq : null,
+      liqEst: accountInfo && pos ? estimateCrossLiq(accountInfo, pos.symbol).price : null,
       closeOrders,
       tradesForSymbol,
       incomeFallback,
     };
-  }, [constituentSymbol, positions, openOrders, constituentTrades, incomeHistory]);
+  }, [constituentSymbol, positions, openOrders, constituentTrades, incomeHistory, accountInfo]);
 
   const constituentChart = useMemo(() => {
     if (!constituentSymbol) return null;
@@ -4028,11 +3989,17 @@ export default function App() {
                 </div>
                 <h1 className="text-2xl font-semibold tracking-tight text-white">Allocation & Risk</h1>
               </div>
-              {liquidationPriceEstimate && (
-                <div className="kpi-chip border-danger/25 bg-danger/5">
-                  <span className="metric-label text-danger">Est. Liq ({activeSymbol})</span>
+              {liquidationPriceEstimate && (liquidationPriceEstimate.est || liquidationPriceEstimate.binance) && (
+                <div className="kpi-chip border-danger/25 bg-danger/5" title="직접 계산: 다른 포지션 가격·담보 평가액은 지금 그대로라고 보고 계산(바이낸스와 같은 가정)">
+                  <span className="metric-label text-danger">청산가 ({activeSymbol})</span>
                   <span className="text-[16.1px] font-mono text-danger tabular-nums">
-                    ${liquidationPriceEstimate.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                    {liquidationPriceEstimate.binance ? `$${formatTickerPrice(liquidationPriceEstimate.binance)}` : '—'}
+                  </span>
+                  <span className="text-[10px] font-mono text-ink-400 tabular-nums">
+                    직접 계산 {liquidationPriceEstimate.est ? `$${formatTickerPrice(liquidationPriceEstimate.est)}` : '—'}
+                    {liquidationPriceEstimate.est && liquidationPriceEstimate.binance
+                      ? ` (${((liquidationPriceEstimate.est / liquidationPriceEstimate.binance - 1) * 100).toFixed(2)}%)`
+                      : ''}
                   </span>
                 </div>
               )}
@@ -4166,6 +4133,13 @@ export default function App() {
                           <div className="text-ink-400">청산예정가</div>
                           <div className="text-right text-danger tabular-nums">
                             {constituentDetail.liq != null ? `$${formatTickerPrice(constituentDetail.liq)}` : '—'}
+                          </div>
+                          <div className="text-ink-400">직접 계산</div>
+                          <div className="text-right text-ink-300 tabular-nums">
+                            {constituentDetail.liqEst != null ? `$${formatTickerPrice(constituentDetail.liqEst)}` : '—'}
+                            {constituentDetail.liqEst != null && constituentDetail.liq != null
+                              ? ` (${((constituentDetail.liqEst / constituentDetail.liq - 1) * 100).toFixed(2)}%)`
+                              : ''}
                           </div>
                         </div>
                         {constituentDetail.closeOrders.length > 0 && (
