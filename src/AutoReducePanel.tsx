@@ -46,7 +46,7 @@ export default function AutoReducePanel() {
     if (
       next &&
       !window.confirm(
-        `자동 축소를 켭니다.\n\n1) BTC 마크가가 시나리오 청산가의 ${st.rule.triggerMult}배 이하로 내려오면 BTCUSDT 매수 포지션의 ${Math.round(
+        `청산방지 시스템을 켭니다.\n\n1) BTC 마크가가 시나리오 청산가의 ${st.rule.triggerMult}배 이하로 내려오면 BTCUSDT 매수 포지션의 ${Math.round(
           st.rule.ratio * 100
         )}%를 시장가로 매도합니다.\n2) 그 뒤로는 직전 매도 가격보다 ${Math.round(st.rule.stepDrop * 100)}% 내려갈 때마다 ${Math.round(
           st.rule.stepRatio * 100
@@ -78,7 +78,7 @@ export default function AutoReducePanel() {
       <div className="flex items-center justify-between gap-2">
         <div>
           <div className="text-[10px] text-ink-400">
-            자동 축소 · 청산가 ×{st?.rule.triggerMult ?? 1.2} 도달 {Math.round((st?.rule.ratio ?? 0.3) * 100)}% → 이후 {Math.round((st?.rule.stepDrop ?? 0.1) * 100)}% 하락마다 {Math.round((st?.rule.stepRatio ?? 0.2) * 100)}%
+            청산방지 시스템 · 청산가 ×{st?.rule.triggerMult ?? 1.2} 도달 {Math.round((st?.rule.ratio ?? 0.3) * 100)}% → 이후 {Math.round((st?.rule.stepDrop ?? 0.1) * 100)}% 하락마다 {Math.round((st?.rule.stepRatio ?? 0.2) * 100)}%
           </div>
           <div className="text-sm font-mono tabular-nums text-white">
             다음 매도 {usd(l?.trigger ?? undefined)}

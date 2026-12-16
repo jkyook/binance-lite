@@ -2248,7 +2248,7 @@ async function startServer() {
       arHits = hit ? arHits + 1 : 0;
       base.hits = arHits;
       if (!hit) { set(`감시 중 · ${stage}단계`, base); return; }
-      if (!arState.enabled || !allowOrder) { set(`${stage}단계 조건 충족 — 자동 축소 꺼져 있음`, base); return; }
+      if (!arState.enabled || !allowOrder) { set(`${stage}단계 조건 충족 — 청산방지 시스템 꺼져 있음`, base); return; }
       if (arHits < AR.confirmNeeded) { set(`${stage}단계 조건 충족 — 다음 확인에서 한 번 더 맞으면 주문`, base); return; }
       if (now - arState.lastErrorAt < AR.errorWaitMs) { set(`${stage}단계 조건 충족 — 직전 주문 실패 뒤 10분 대기 중`, base); return; }
       if (!legOrders.length) { set(`${stage}단계 축소 수량이 최소 주문 수량보다 작음`, base); return; }
@@ -2280,13 +2280,13 @@ async function startServer() {
           : `청산가 $${(liq as number).toFixed(0)} × ${AR.triggerMult} = $${trigger.toFixed(0)} 도달`;
         const msg = `${stage}단계: ${done.join(", ")} 시장가 매도(보유의 ${Math.round(ratio * 100)}%) · 마크 $${mark.toFixed(0)} · ${why} · 다음 단계 $${(filled * (1 - AR.stepDrop)).toFixed(0)}`;
         arLog({ at: now, kind: "order", msg, qty, mark, liq: liq ?? undefined, trigger });
-        void arNotify(`🔻 [binance-lite 자동 축소] ${msg}`);
+        void arNotify(`🔻 [binance-lite 청산방지] ${msg}`);
       }
       if (failed.length) {
         arState.lastErrorAt = now;
         const msg = `${stage}단계 주문 실패: ${failed.join(" / ")}`;
         arLog({ at: now, kind: "error", msg, qty, mark, liq: liq ?? undefined, trigger });
-        void arNotify(`⚠️ [binance-lite 자동 축소] ${msg}${done.length ? "" : " — 10분 뒤 다시 확인"}`);
+        void arNotify(`⚠️ [binance-lite 청산방지] ${msg}${done.length ? "" : " — 10분 뒤 다시 확인"}`);
       }
       set(done.length ? (failed.length ? "일부 주문 실패" : "주문 보냄") : "주문 실패", base);
     } catch (e: any) {
@@ -2322,8 +2322,8 @@ async function startServer() {
     if (arState.enabled !== enabled) {
       arState.enabled = enabled;
       arHits = 0;
-      arLog({ at: Date.now(), kind: "info", msg: enabled ? "자동 축소 켬" : "자동 축소 끔" });
-      void arNotify(`ℹ️ [binance-lite] 자동 축소 ${enabled ? "켬" : "끔"}`);
+      arLog({ at: Date.now(), kind: "info", msg: enabled ? "청산방지 시스템 켬" : "청산방지 시스템 끔" });
+      void arNotify(`ℹ️ [binance-lite] 청산방지 시스템 ${enabled ? "켬" : "끔"}`);
       if (enabled) void arCheck(true);
     }
     res.json({ enabled: arState.enabled });
