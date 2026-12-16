@@ -78,7 +78,7 @@ export default function AutoReducePanel() {
       <div className="flex items-center justify-between gap-2">
         <div>
           <div className="text-[10px] text-ink-400">
-            청산방지 시스템 · 청산가 ×{st?.rule.triggerMult ?? 1.2} 도달 {Math.round((st?.rule.ratio ?? 0.3) * 100)}% → 이후 {Math.round((st?.rule.stepDrop ?? 0.1) * 100)}% 하락마다 {Math.round((st?.rule.stepRatio ?? 0.2) * 100)}%
+            청산방지 시스템 · 청산가 ×{st?.rule.triggerMult ?? 1.4} 도달 {Math.round((st?.rule.ratio ?? 0.3) * 100)}% → 이후 {Math.round((st?.rule.stepDrop ?? 0.1) * 100)}% 하락마다 {Math.round((st?.rule.stepRatio ?? 0.2) * 100)}%
           </div>
           <div className="text-sm font-mono tabular-nums text-white">
             다음 매도 {usd(l?.trigger ?? undefined)}

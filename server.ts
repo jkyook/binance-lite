@@ -2060,7 +2060,7 @@ async function startServer() {
   });
 
   // ── 자동 축소 (BTCUSDT 매수 포지션) ──
-  // 1단계: BTC 마크가 ≤ 시나리오 청산가 × 1.2 → 30% 시장가 매도, 그 가격을 기준가로 기억
+  // 1단계: BTC 마크가 ≤ 시나리오 청산가 × 1.4 → 30% 시장가 매도, 그 가격을 기준가로 기억
   // 다음 단계: 마크가 ≤ 직전 매도 가격 × 0.9 → 20% 매도, 기준가를 그 가격으로 갱신(10% 내릴 때마다 반복)
   // 마크가가 1단계 매도 가격보다 10% 넘게 회복하거나 BTC 매수 포지션이 없어지면 처음(1단계)으로 돌아간다.
   // 매도는 reduceOnly(헤지 모드는 LONG 청산)·보유 수량 이하로만 → 반대(매도) 포지션으로 넘어가지 않는다.
@@ -2068,7 +2068,7 @@ async function startServer() {
   // 지갑 총액·Jupiter 를 못 읽으면(순자산이 낮게 잡혀 잘못 팔 수 있음) 건너뜀, 켜고 끄기는 로그인한 화면에서만.
   const AUTO_REDUCE_FILE = path.join(process.cwd(), "data", "auto_reduce.json");
   const AR = {
-    symbol: "BTCUSDT", ratio: 0.3, triggerMult: 1.2, stepDrop: 0.1, stepRatio: 0.2,
+    symbol: "BTCUSDT", ratio: 0.3, triggerMult: 1.4, stepDrop: 0.1, stepRatio: 0.2,
     checkMs: 30_000, confirmNeeded: 2, errorWaitMs: 10 * 60_000, staleMs: 15 * 60_000,
   };
   type ArLadder = { stage: number; anchor: number; firstPrice: number; startedAt: number };
