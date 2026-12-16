@@ -1571,6 +1571,96 @@ async function startServer() {
     }
   });
 
+  // ── 실시간 체결: 바이낸스 User Data Stream(ORDER_TRADE_UPDATE)을 받아 메모리에 보관 ──
+  // x10 은 /futures/fills-live 를 몇 초마다 읽기만 하므로 바이낸스 조회 한도를 쓰지 않는다.
+  const liveFills: Trade24h[] = [];
+  const LIVE_FILLS_MAX = 500;
+  const liveStream = { connected: false, since: 0, lastEventAt: 0, error: "", reconnects: 0 };
+  let liveKey = "";
+  let liveKeepalive: ReturnType<typeof setInterval> | null = null;
+
+  async function listenKeyCall(method: "POST" | "PUT"): Promise<string> {
+    // listenKey 는 API 키만 필요(서명 불필요), weight 1
+    const r = await fetch(`${BASE_URL}/fapi/v1/listenKey`, { method, headers: { "X-MBX-APIKEY": BINANCE_API_KEY || "" } });
+    const body: any = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(`listenKey ${method} ${r.status} ${body?.msg || ""}`);
+    return String(body?.listenKey || liveKey);
+  }
+
+  async function openWebSocket(url: string): Promise<any> {
+    const G: any = globalThis as any;
+    if (typeof G.WebSocket === "function") return new G.WebSocket(url);
+    const mod: any = await import("ws"); // Node 20 대비
+    return new (mod.default || mod.WebSocket)(url);
+  }
+
+  function onUserEvent(raw: string) {
+    let ev: any;
+    try { ev = JSON.parse(raw); } catch { return; }
+    liveStream.lastEventAt = Date.now();
+    if (ev?.e === "listenKeyExpired") {
+      liveStream.error = "listenKey 만료 — 재연결";
+      try { liveSocket?.close(); } catch {}
+      return;
+    }
+    if (ev?.e !== "ORDER_TRADE_UPDATE" || ev?.o?.x !== "TRADE") return;
+    const o = ev.o;
+    const qty = Number(o.l), price = Number(o.L);
+    if (!(qty > 0) || !(price > 0)) return;
+    const fill: Trade24h = {
+      symbol: String(o.s), id: Number(o.t), orderId: Number(o.i),
+      side: o.S === "SELL" ? "SELL" : "BUY", price, qty, quoteQty: qty * price,
+      time: Number(o.T || ev.T || Date.now()), realizedPnl: Number(o.rp) || 0,
+    };
+    if (liveFills.some((f) => f.symbol === fill.symbol && f.id === fill.id)) return;
+    liveFills.push(fill);
+    if (liveFills.length > LIVE_FILLS_MAX) liveFills.splice(0, liveFills.length - LIVE_FILLS_MAX);
+    trades24hCache = null; // 다음 24시간 목록 조회 땐 새로 스캔(증분)
+    console.log(`[live-fill] ${fill.symbol} ${fill.side} ${fill.qty}@${fill.price}`);
+  }
+
+  let liveSocket: any = null;
+  async function startUserStream(delayMs = 0) {
+    if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
+    if (!BINANCE_API_KEY) { liveStream.error = "API 키 없음"; return; }
+    if (Date.now() < binanceBanUntil) { startUserStream(binanceBanUntil - Date.now() + 5_000); return; }
+    try {
+      liveKey = await listenKeyCall("POST");
+      const ws = await openWebSocket(`wss://fstream.binance.com/ws/${liveKey}`);
+      liveSocket = ws;
+      ws.onopen = () => { liveStream.connected = true; liveStream.since = Date.now(); liveStream.error = ""; };
+      ws.onmessage = (m: any) => onUserEvent(typeof m.data === "string" ? m.data : String(m.data));
+      ws.onerror = (e: any) => { liveStream.error = String(e?.message || "websocket error"); };
+      ws.onclose = () => {
+        liveStream.connected = false;
+        liveStream.reconnects++;
+        if (liveSocket === ws) startUserStream(5_000); // 24시간 자동 종료·끊김 → 5초 뒤 재연결
+      };
+      // listenKey 는 60분 유효 — 30분마다 연장
+      if (liveKeepalive) clearInterval(liveKeepalive);
+      liveKeepalive = setInterval(() => {
+        listenKeyCall("PUT").catch((e) => { liveStream.error = String(e?.message || e); try { ws.close(); } catch {} });
+      }, 30 * 60_000);
+    } catch (e: any) {
+      liveStream.connected = false;
+      liveStream.error = String(e?.message || e);
+      console.warn("[live-fill] 연결 실패:", liveStream.error);
+      startUserStream(60_000);
+    }
+  }
+  startUserStream();
+
+  apiRouter.get("/futures/fills-live", (_req, res) => {
+    const since = Date.now() - 24 * 60 * 60 * 1000;
+    res.json({
+      connected: liveStream.connected,
+      since: liveStream.since,
+      lastEventAt: liveStream.lastEventAt,
+      error: liveStream.error || undefined,
+      fills: liveFills.filter((f) => f.time >= since),
+    });
+  });
+
   apiRouter.get("/futures/trades-24h", async (req, res) => {
     try {
       const force = String(req.query.refresh || "") === "1";
