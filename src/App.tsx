@@ -4868,7 +4868,6 @@ export default function App() {
                 </div>
               </div>
             </div>
-            <AutoReducePanel />
             <p className="mb-2 text-[10px] font-mono text-ink-400 leading-snug">
               0% 잔액 {formatSignedUsd(scenarioView.balance0)}
               {' · '}이후 잔액 = 이 금액 + 기준 노출 × Δ
@@ -5027,6 +5026,7 @@ export default function App() {
                 ))
               )}
             </div>
+            <AutoReducePanel />
           </section>
         </div>
 
