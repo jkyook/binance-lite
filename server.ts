@@ -2059,18 +2059,30 @@ async function startServer() {
     }
   });
 
-  // ── 자동 축소: 시나리오 청산가(BTC)의 1.2배까지 BTC 마크가가 내려오면 BTCUSDT 매수 포지션 30% 시장가 매도 ──
-  // 안전장치: 연속 2번(30초 간격) 조건 충족 때만 주문, 주문(또는 실패) 뒤 10분 대기,
+  // ── 자동 축소 (BTCUSDT 매수 포지션) ──
+  // 1단계: BTC 마크가 ≤ 시나리오 청산가 × 1.2 → 30% 시장가 매도, 그 가격을 기준가로 기억
+  // 다음 단계: 마크가 ≤ 직전 매도 가격 × 0.9 → 20% 매도, 기준가를 그 가격으로 갱신(10% 내릴 때마다 반복)
+  // 마크가가 1단계 매도 가격보다 10% 넘게 회복하거나 BTC 매수 포지션이 없어지면 처음(1단계)으로 돌아간다.
+  // 매도는 reduceOnly(헤지 모드는 LONG 청산)·보유 수량 이하로만 → 반대(매도) 포지션으로 넘어가지 않는다.
+  // 안전장치: 연속 2번(30초 간격) 조건 충족 때만 주문, 주문 실패 뒤 10분 대기,
   // 지갑 총액·Jupiter 를 못 읽으면(순자산이 낮게 잡혀 잘못 팔 수 있음) 건너뜀, 켜고 끄기는 로그인한 화면에서만.
   const AUTO_REDUCE_FILE = path.join(process.cwd(), "data", "auto_reduce.json");
-  const AR = { symbol: "BTCUSDT", ratio: 0.3, triggerMult: 1.2, checkMs: 30_000, confirmNeeded: 2, cooldownMs: 10 * 60_000, staleMs: 15 * 60_000 };
+  const AR = {
+    symbol: "BTCUSDT", ratio: 0.3, triggerMult: 1.2, stepDrop: 0.1, stepRatio: 0.2,
+    checkMs: 30_000, confirmNeeded: 2, errorWaitMs: 10 * 60_000, staleMs: 15 * 60_000,
+  };
+  type ArLadder = { stage: number; anchor: number; firstPrice: number; startedAt: number };
   type ArEvent = { at: number; kind: "order" | "error" | "info"; msg: string; qty?: number; mark?: number; liq?: number; trigger?: number; orderId?: number };
-  const arState: { enabled: boolean; lastOrderAt: number; history: ArEvent[] } = (() => {
+  const arState: { enabled: boolean; lastOrderAt: number; lastErrorAt: number; ladder: ArLadder | null; history: ArEvent[] } = (() => {
     try {
       const j = JSON.parse(fs.readFileSync(AUTO_REDUCE_FILE, "utf8"));
-      return { enabled: !!j.enabled, lastOrderAt: Number(j.lastOrderAt) || 0, history: Array.isArray(j.history) ? j.history.slice(-50) : [] };
+      const ladder = j.ladder && Number(j.ladder.anchor) > 0 ? (j.ladder as ArLadder) : null;
+      return {
+        enabled: !!j.enabled, lastOrderAt: Number(j.lastOrderAt) || 0, lastErrorAt: Number(j.lastErrorAt) || 0,
+        ladder, history: Array.isArray(j.history) ? j.history.slice(-50) : [],
+      };
     } catch {
-      return { enabled: false, lastOrderAt: 0, history: [] };
+      return { enabled: false, lastOrderAt: 0, lastErrorAt: 0, ladder: null, history: [] };
     }
   })();
   const arSave = () => {
@@ -2140,57 +2152,93 @@ async function startServer() {
       );
       const amt = pos ? Number(pos.positionAmt) : 0;
       const mark = pos ? Number(pos.markPrice) : NaN;
-      if (!pos || !(amt > 0) || !(mark > 0)) { arHits = 0; set("BTC 매수 포지션 없음"); return; }
+      if (!pos || !(amt > 0) || !(mark > 0)) {
+        arHits = 0;
+        if (arState.ladder) { arState.ladder = null; arLog({ at: now, kind: "info", msg: "BTC 매수 포지션 없음 — 단계 초기화" }); }
+        set("BTC 매수 포지션 없음");
+        return;
+      }
+      // 1단계 매도 가격보다 10% 넘게 회복하면 처음으로(조금 반등했다고 단계가 풀리지 않게)
+      if (arState.ladder && mark > arState.ladder.firstPrice * (1 + AR.stepDrop)) {
+        arLog({ at: now, kind: "info", msg: `BTC $${mark.toFixed(0)} — 1단계 매도가 $${arState.ladder.firstPrice.toFixed(0)}보다 10% 넘게 회복, 처음(30% 규칙)으로` });
+        arState.ladder = null;
+        arHits = 0;
+      }
 
-      const [overview, details, jup, info, spot] = await Promise.all([
-        getWalletsOverviewData().catch(() => null),
-        getWalletsDetailsData().catch(() => null),
-        getJupiterData().catch(() => null),
-        arGetExchangeInfo(),
-        getSpotUsdtPriceMap().catch(() => ({} as Record<string, number>)),
-      ]);
-      const fresh = (d: any) => d && Number.isFinite(Number(d.updatedAt)) && now - Number(d.updatedAt) < AR.staleMs;
-      if (!fresh(overview)) { arHits = 0; set("지갑 총액을 못 읽음 — 건너뜀"); return; }
-      if (JUPITER_WALLET && !fresh(jup)) { arHits = 0; set("Jupiter 잔고를 못 읽음 — 건너뜀"); return; }
+      const info = await arGetExchangeInfo();
+      const decimals = Math.max(0, Math.round(-Math.log10(info.step)));
 
-      const markOf = (asset: string) => {
-        const p = (positions as any[]).find((x) => x.symbol === `${asset}USDT`);
-        const px = p ? Number(p.markPrice) : Number(spot[`${asset}USDT`]);
-        return px > 0 ? px : NaN;
+      // 시나리오 청산가(화면 표시용 + 1단계 판단용)
+      let liq: number | null = null;
+      let liqPct: number | null = null;
+      let scNote = "";
+      {
+        const [overview, details, jup, spot] = await Promise.all([
+          getWalletsOverviewData().catch(() => null),
+          getWalletsDetailsData().catch(() => null),
+          getJupiterData().catch(() => null),
+          getSpotUsdtPriceMap().catch(() => ({} as Record<string, number>)),
+        ]);
+        const fresh = (d: any) => d && Number.isFinite(Number(d.updatedAt)) && now - Number(d.updatedAt) < AR.staleMs;
+        if (!fresh(overview)) scNote = "지갑 총액을 못 읽음";
+        else if (JUPITER_WALLET && !fresh(jup)) scNote = "Jupiter 잔고를 못 읽음";
+        else {
+          const markOf = (asset: string) => {
+            const p = (positions as any[]).find((x) => x.symbol === `${asset}USDT`);
+            const px = p ? Number(p.markPrice) : Number(spot[`${asset}USDT`]);
+            return px > 0 ? px : NaN;
+          };
+          const sc = computeScenarioLiq({
+            account, positions, walletsOverview: overview, walletsDetails: details, jupiter: JUPITER_WALLET ? jup : null, tradfi: info.tradfi, markOf,
+          });
+          if (!sc) scNote = "시나리오 계산 실패";
+          else if (sc.liqDownPct == null) scNote = sc.liqUpPct != null ? "순매도 노출 — 하락 청산 없음" : "−95%까지 청산 없음";
+          else { liqPct = sc.liqDownPct; liq = mark * (1 + sc.liqDownPct / 100); }
+        }
+      }
+
+      const ladder = arState.ladder;
+      const stage = ladder ? ladder.stage + 1 : 1;
+      const ratio = ladder ? AR.stepRatio : AR.ratio;
+      const trigger = ladder ? ladder.anchor * (1 - AR.stepDrop) : liq != null ? liq * AR.triggerMult : null;
+      // 보유 수량 이하로 내림(반대 포지션 방지)
+      const qty = Math.min(amt, Math.floor((amt * ratio) / info.step + 1e-9) * info.step);
+      const base = {
+        mark, amt, liq, liqPct, trigger, stage, ratio, qty: Number(qty.toFixed(decimals)), hits: arHits,
+        anchor: ladder?.anchor ?? null, firstPrice: ladder?.firstPrice ?? null,
       };
-      const sc = computeScenarioLiq({
-        account, positions, walletsOverview: overview, walletsDetails: details, jupiter: JUPITER_WALLET ? jup : null, tradfi: info.tradfi, markOf,
-      });
-      if (!sc) { arHits = 0; set("시나리오 계산 실패"); return; }
-      if (sc.liqDownPct == null) { arHits = 0; set(sc.liqUpPct != null ? "순매도 노출 — 하락 청산 없음" : "−95%까지 청산 없음", { mark, amt }); return; }
-
-      const liq = mark * (1 + sc.liqDownPct / 100);
-      const trigger = liq * AR.triggerMult;
+      if (trigger == null) { arHits = 0; set(scNote ? `${scNote} — 건너뜀` : "기준가 없음", base); return; }
       const hit = mark <= trigger;
       arHits = hit ? arHits + 1 : 0;
-      const qty = Math.floor((amt * AR.ratio) / info.step + 1e-9) * info.step;
-      const decimals = Math.max(0, Math.round(-Math.log10(info.step)));
-      const base = { mark, amt, liq, trigger, liqPct: sc.liqDownPct, qty: Number(qty.toFixed(decimals)), hits: arHits };
-      if (!hit) { set("감시 중", base); return; }
-      if (!arState.enabled || !allowOrder) { set("조건 충족 — 자동 축소 꺼져 있음", base); return; }
-      if (arHits < AR.confirmNeeded) { set("조건 충족 — 다음 확인에서 한 번 더 맞으면 주문", base); return; }
-      if (now - arState.lastOrderAt < AR.cooldownMs) { set("조건 충족 — 직전 주문 뒤 10분 대기 중", base); return; }
-      if (qty < info.minQty) { set("축소 수량이 최소 주문 수량보다 작음", base); return; }
+      base.hits = arHits;
+      if (!hit) { set(`감시 중 · ${stage}단계`, base); return; }
+      if (!arState.enabled || !allowOrder) { set(`${stage}단계 조건 충족 — 자동 축소 꺼져 있음`, base); return; }
+      if (arHits < AR.confirmNeeded) { set(`${stage}단계 조건 충족 — 다음 확인에서 한 번 더 맞으면 주문`, base); return; }
+      if (now - arState.lastErrorAt < AR.errorWaitMs) { set(`${stage}단계 조건 충족 — 직전 주문 실패 뒤 10분 대기 중`, base); return; }
+      if (qty < info.minQty || qty <= 0) { set(`${stage}단계 축소 수량이 최소 주문 수량보다 작음`, base); return; }
 
       const params: Record<string, string> = { symbol: AR.symbol, side: "SELL", type: "MARKET", quantity: qty.toFixed(decimals) };
       if (String(pos.positionSide || "BOTH") === "LONG") params.positionSide = "LONG";
       else params.reduceOnly = "true";
-      arState.lastOrderAt = now;
       arHits = 0;
       try {
         const res: any = await binanceRequest("/fapi/v1/order", "POST", params);
-        const msg = `BTC ${qty.toFixed(decimals)} 시장가 매도(보유 ${amt}의 30%) · 마크 $${mark.toFixed(0)} ≤ 기준 $${trigger.toFixed(0)} (청산가 $${liq.toFixed(0)})`;
-        arLog({ at: now, kind: "order", msg, qty, mark, liq, trigger, orderId: Number(res?.orderId) || undefined });
+        const filled = Number(res?.avgPrice) > 0 ? Number(res.avgPrice) : mark;
+        arState.lastOrderAt = now;
+        arState.ladder = ladder
+          ? { ...ladder, stage, anchor: filled }
+          : { stage: 1, anchor: filled, firstPrice: filled, startedAt: now };
+        const why = ladder
+          ? `직전 매도가 $${ladder.anchor.toFixed(0)}에서 10% 하락($${trigger.toFixed(0)})`
+          : `청산가 $${(liq as number).toFixed(0)} × ${AR.triggerMult} = $${trigger.toFixed(0)} 도달`;
+        const msg = `${stage}단계: BTC ${qty.toFixed(decimals)} 시장가 매도(보유 ${amt}의 ${Math.round(ratio * 100)}%) · 마크 $${mark.toFixed(0)} · ${why} · 다음 단계 $${(filled * (1 - AR.stepDrop)).toFixed(0)}`;
+        arLog({ at: now, kind: "order", msg, qty, mark, liq: liq ?? undefined, trigger, orderId: Number(res?.orderId) || undefined });
         set("주문 보냄", base);
         void arNotify(`🔻 [binance-lite 자동 축소] ${msg}`);
       } catch (e: any) {
-        const msg = `주문 실패: ${e?.message || e}`;
-        arLog({ at: now, kind: "error", msg, qty, mark, liq, trigger });
+        arState.lastErrorAt = now;
+        const msg = `${stage}단계 주문 실패: ${e?.message || e}`;
+        arLog({ at: now, kind: "error", msg, qty, mark, liq: liq ?? undefined, trigger });
         set(msg, base);
         void arNotify(`⚠️ [binance-lite 자동 축소] ${msg} — 10분 뒤 다시 확인`);
       }
@@ -2210,8 +2258,9 @@ async function startServer() {
     if (!arState.enabled && Date.now() - arLast.at > 60_000) await arCheck(false);
     res.json({
       enabled: arState.enabled,
-      rule: { symbol: AR.symbol, ratio: AR.ratio, triggerMult: AR.triggerMult, confirmNeeded: AR.confirmNeeded, cooldownMs: AR.cooldownMs },
+      rule: { symbol: AR.symbol, ratio: AR.ratio, triggerMult: AR.triggerMult, stepDrop: AR.stepDrop, stepRatio: AR.stepRatio, confirmNeeded: AR.confirmNeeded },
       lastOrderAt: arState.lastOrderAt,
+      ladder: arState.ladder,
       last: arLast,
       history: arState.history.slice(-10).reverse(),
     });
