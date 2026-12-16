@@ -13,7 +13,8 @@ export class BinanceService {
     onUpdate: (data: AssetStats) => void,
     onConnected?: (connected: boolean) => void
   ): () => void {
-    const FUTURES_URL = `wss://fstream.binance.com/ws/${symbol.toLowerCase()}@ticker`;
+    // 2026-04-23 이후 선물 옛 주소(/ws)는 시세를 보내지 않음 → 일반 시세는 /market 경로
+    const FUTURES_URL = `wss://fstream.binance.com/market/ws/${symbol.toLowerCase()}@ticker`;
     const SPOT_URL    = `wss://stream.binance.com:9443/ws/${symbol.toLowerCase()}@ticker`;
 
     let ws: WebSocket | null = null;
